@@ -32,15 +32,19 @@ point out the gaps and help fill them.
 
 ## Rules
 
-1. The current date and time zone are those of the machine running the adapter (system
-   default time zone).
+1. The current date and time zone are taken only from the CDI bean of type
+   `java.time.Clock` (instant and `getZone()`). In production that bean is
+   `Clock.systemDefaultZone()`, i.e. the machine running the adapter.
 2. The checked period starts on the 1st of the current month and ends yesterday. On the
    1st of a month the checked period is empty: no gaps, `to` is `null`, and neither
    Kimai nor the holiday API is called.
 3. Only the token owner's timesheets are evaluated; the adapter does not pass a user
    filter to Kimai.
 4. A timesheet that crosses local midnight is split at midnight: each day gets the part
-   of the duration that lies on it. Parts outside the checked period are ignored.
+   of the duration that lies on it. Parts outside the checked period are ignored. This
+   includes timesheets that start before the 1st (e.g. 2026-10-31 22:00 to 2026-11-01
+   02:00): only the part from the 1st 00:00 on counts. To receive them, the Kimai query
+   starts one day before the 1st.
 5. Running entries count with 0 hours. If at least one running entry is among the
    timesheets returned by Kimai, `runningEntry` is `true`, otherwise `false`.
 6. Saturdays and Sundays are never gaps. Hours tracked on them are not counted towards
@@ -69,18 +73,40 @@ point out the gaps and help fill them.
 
 ## Interface
 
-### Configuration (environment variables)
+### Configuration
 
-| Variable | Required | Default | Meaning |
-|---|---|---|---|
-| `KIMAI_URL` | yes | – | Base URL of the Kimai instance, e.g. `https://kimai.example.com` |
-| `KIMAI_API_TOKEN` | yes | – | Kimai 2 API token, sent as `Authorization: Bearer <token>` |
-| `KIMAI_DAILY_TARGET_HOURS` | no | `8` | Daily target in hours |
-| `KIMAI_HOLIDAY_STATE` | no | `nw` | German state code passed to the holiday API |
-| `KIMAI_HOLIDAY_API_URL` | no | `https://get.api-feiertage.de` | Base URL of the holiday API (overridden in tests to point at WireMock) |
+Values are read through MicroProfile Config under the keys below. Quarkus maps the
+environment variables to these keys automatically, so users set the environment
+variables.
 
-For tests, the current instant and time zone must be controllable (e.g. an injectable
-`java.time.Clock`). Acceptance tests use the time zone `Europe/Berlin`.
+| Environment variable | Config key | Required | Default | Meaning |
+|---|---|---|---|---|
+| `KIMAI_URL` | `kimai.url` | yes | – | Base URL of the Kimai instance, e.g. `https://kimai.example.com` |
+| `KIMAI_API_TOKEN` | `kimai.api-token` | yes | – | Kimai 2 API token, sent as `Authorization: Bearer <token>` |
+| `KIMAI_DAILY_TARGET_HOURS` | `kimai.daily-target-hours` | no | `8` | Daily target in hours |
+| `KIMAI_HOLIDAY_STATE` | `kimai.holiday-state` | no | `nw` | German state code passed to the holiday API |
+| `KIMAI_HOLIDAY_API_URL` | `kimai.holiday-api-url` | no | `https://get.api-feiertage.de` | Base URL of the holiday API (overridden in tests to point at WireMock) |
+
+Values are validated when the tool is called, not at startup: a missing or invalid value
+never prevents the adapter from starting; it makes the tool return the error listed
+under *Errors*.
+
+### Test hooks
+
+- **Clock**: tests set "now" and the time zone per test by replacing the `Clock` bean,
+  e.g. `QuarkusMock.installMockForType(Clock.fixed(instant, ZoneId.of("Europe/Berlin")), Clock.class)`.
+  The production producer is therefore `@ApplicationScoped`. Acceptance tests use the
+  time zone `Europe/Berlin`.
+- **Configuration**: tests that need values other than the defaults below use one
+  `QuarkusTestProfile` per configuration (`getConfigOverrides()`). Values are not changed
+  while the application runs.
+- **External APIs**: Kimai and the holiday API are stubbed with WireMock
+  (`org.wiremock:wiremock-standalone`); the stub's base URLs are passed in as
+  `kimai.url` and `kimai.holiday-api-url`.
+- **Calling the tool**: tests call `summarize_current_month_gaps` over MCP with
+  `McpAssured` (`quarkus-mcp-server-test`), using the streamable HTTP transport that is on
+  the test classpath only (`quarkus-mcp-server-http`, test scope). They assert on
+  `isError` and the text content of the tool result.
 
 ### MCP tool
 
@@ -110,7 +136,7 @@ For tests, the current instant and time zone must be controllable (e.g. an injec
 
 | Call | Details |
 |---|---|
-| `GET {KIMAI_URL}/api/timesheets` | Header `Authorization: Bearer {KIMAI_API_TOKEN}`; query `begin={1st}T00:00:00`, `end={today}T00:00:00`, `page=N`. Kimai returns a JSON array of timesheets (`begin`, `end` as ISO-8601 with offset, e.g. `2026-11-03T09:00:00+0100`; `end` is `null` for running entries) and the header `X-Total-Pages`. |
+| `GET {KIMAI_URL}/api/timesheets` | Header `Authorization: Bearer {KIMAI_API_TOKEN}`; query `begin={day before the 1st}T00:00:00`, `end={today}T00:00:00`, `page=N`. Kimai returns a JSON array of timesheets (`begin`, `end` as ISO-8601 with offset, e.g. `2026-11-03T09:00:00+0100`; `end` is `null` for running entries) and the header `X-Total-Pages`. |
 | `GET {KIMAI_HOLIDAY_API_URL}?years={year}&states={state}` | Response `{"status":"success","feiertage":[{"date":"2026-06-04","fname":"Fronleichnam", …}]}` |
 
 ### Errors
@@ -127,8 +153,9 @@ Errors are returned as an MCP tool result with `isError: true` and a text messag
 ## Acceptance criteria
 
 Unless stated otherwise: today is Wednesday 2026-11-18 10:00 in `Europe/Berlin`, the
-daily target is 8, the holiday API returns `{"status":"success","feiertage":[]}`, and
-Kimai returns a single page (`X-Total-Pages: 1`). All times are local.
+daily target is 8, the holiday state is not set, `kimai.url` and `kimai.api-token` are
+set, the holiday API returns `{"status":"success","feiertage":[]}`, and Kimai returns a
+single page (`X-Total-Pages: 1`). All times are local.
 
 ### AC-1: No entries – every workday is a gap
 - **Given** Kimai returns no timesheets
@@ -213,7 +240,7 @@ Kimai returns a single page (`X-Total-Pages: 1`). All times are local.
 ### AC-17: Kimai request carries token and period
 - **Given** `KIMAI_API_TOKEN=secret-token`
 - **When** the tool is called
-- **Then** Kimai receives `GET /api/timesheets` with header `Authorization: Bearer secret-token` and query parameters `begin=2026-11-01T00:00:00` and `end=2026-11-18T00:00:00`
+- **Then** Kimai receives `GET /api/timesheets` with header `Authorization: Bearer secret-token` and query parameters `begin=2026-10-31T00:00:00` and `end=2026-11-18T00:00:00`
 
 ### AC-18: First day of the month
 - **Given** today is Tuesday 2026-12-01 10:00
@@ -235,6 +262,11 @@ Kimai returns a single page (`X-Total-Pages: 1`). All times are local.
 - **When** the tool is called
 - **Then** the result has `isError: true` and the message `Kimai request failed: HTTP 503.`
 
+### AC-22: Entry starting before the 1st is split
+- **Given** today is Wednesday 2026-06-10 10:00 and Kimai returns a timesheet from 2026-05-31 22:00 to 2026-06-01 02:00
+- **When** the tool is called
+- **Then** `gaps` contains `{"date":"2026-06-01","trackedHours":2.0,"missingHours":6.0}` and `2026-05-31` appears in neither `gaps` nor any other output
+
 ## Out of scope
 
 - Booking public holidays (or anything else) into Kimai – planned as a separate spec.
@@ -244,10 +276,3 @@ Kimai returns a single page (`X-Total-Pages: 1`). All times are local.
 - Gaps within a day (untracked time between entries).
 - Summaries by project, activity or customer.
 - Legacy Kimai authentication (`X-AUTH-USER` / `X-AUTH-TOKEN`).
-
-## Open questions
-
-- Timesheets that start before the 1st (e.g. 2026-10-31 22:00 to 2026-11-01 02:00) may
-  not be returned by the Kimai query with `begin=2026-11-01T00:00:00`. Since the 1st
-  part would only matter if the 1st is a workday, should the query start one day
-  earlier to catch them?
