@@ -1,0 +1,10 @@
+{
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001AcceptanceSupport.java": "142acae5131e1104344e0230e0a60ab09b9940815521ae26faee410a96092084",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001CurrentMonthGapsTest.java": "7a2fdfbb127e07c02f372606206ab5be0e7b0a4637c2f92f4044e8f4201953d7",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001DailyTargetTest.java": "90a63f88bf51deb4e9e2cba95ac90aca65970b81439df07d005fa7c2eba30405",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001HolidayStateTest.java": "8d6009e47c5c0855f9599d2b34540d401e871f647e968809e2c08aac89580d81",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001InvalidDailyTargetTest.java": "19a07cfd33ee9260932d981f9938b596ad2ae9bf63e808a52f49f53f0a1f1149",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001MissingConfigurationTest.java": "538bb926fc0a1ba4d6abbebaa6b57d85666406eadc036e6753d59d264ba4303b",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001TmpClockProducer.java": "b8955c995e417a324b5570f23556ae26e2130d24acd947fc8d9d4083d821266a",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001WireMockResource.java": "50258e66818003cc4f88f099bf62b1761d9140ec06845b1b346edb43dc4f5b4b"
+}

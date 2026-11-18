@@ -46,6 +46,12 @@
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-arc</artifactId>
         </dependency>
+        <!-- Spec 001: parse Kimai / holiday API JSON and build the tool's JSON output.
+             Already pulled in transitively by quarkus-mcp-server-core; declared because it is used directly. -->
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-jackson</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-junit</artifactId>
