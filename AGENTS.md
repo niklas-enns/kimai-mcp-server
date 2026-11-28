@@ -1,4 +1,4 @@
-# AGENTS.md – Kimai MCP Adapter
+# AGENTS.md – Kimai MCP Server
 
 This document is for coding agents. It describes what the project is, how to build and
 check it, and which rules apply.

@@ -7,7 +7,7 @@ import io.quarkiverse.mcp.server.Tool;
  */
 public class PingTool {
 
-    @Tool(description = "Checks whether the Kimai MCP adapter is running. Returns 'pong'.")
+    @Tool(description = "Checks whether the Kimai MCP server is running. Returns 'pong'.")
     String ping() {
         return "pong";
     }
