@@ -6,11 +6,5 @@
   "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001InvalidDailyTargetTest.java": "19a07cfd33ee9260932d981f9938b596ad2ae9bf63e808a52f49f53f0a1f1149",
   "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001MissingConfigurationTest.java": "538bb926fc0a1ba4d6abbebaa6b57d85666406eadc036e6753d59d264ba4303b",
   "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001TmpClockProducer.java": "b8955c995e417a324b5570f23556ae26e2130d24acd947fc8d9d4083d821266a",
-  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001WireMockResource.java": "50258e66818003cc4f88f099bf62b1761d9140ec06845b1b346edb43dc4f5b4b",
-  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec002AcceptanceSupport.java": "25b21132d4b368c1d1bac8ab8a13424fb754dd2ec15dec54a32adf34b7701b5f",
-  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec002CreateTimesheetEntryTest.java": "46a59086d06da7b331ec90bf76f3886820101cbac6b0433774f8c4b1204750fc",
-  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec002MissingConfigurationTest.java": "37915a78bd685fedb37425d6b9eb03daf48590645b201dc629d56e6acf3a6bb2",
-  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec002ReadmeTest.java": "8c6dd2739b38650d1910b1155da84c65c349f22d0b65252e3b5e49c1b1877883",
-  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec002WireMockResource.java": "b358f13a71d1b9416af3cd0566bce67ae587604fb2e99f628a44b2cd71b4a8d8",
-  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec002WriteBoundaryArchTest.java": "2cbd768ac9ecb0e919ba289cb327e304c37659f6e3dbefbe1120ec742e1aa77e"
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec001WireMockResource.java": "50258e66818003cc4f88f099bf62b1761d9140ec06845b1b346edb43dc4f5b4b"
 }
