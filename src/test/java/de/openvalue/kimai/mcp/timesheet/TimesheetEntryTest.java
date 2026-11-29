@@ -20,43 +20,38 @@ class TimesheetEntryTest {
             BERLIN);
 
     private static TimesheetEntry valid(String date, String begin, String end) {
-        TimesheetEntry.Validation v = TimesheetEntry.validate(date, begin, end, 1, 1, NOW);
+        TimesheetEntry.Validation v = TimesheetEntry.validate(date, begin, end, NOW);
         assertNull(v.error(), "Unexpected error: " + v.error());
         return v.entry();
     }
 
-    private static String error(String date, String begin, String end, long projectId) {
-        return TimesheetEntry.validate(date, begin, end, projectId, 1, NOW).error();
+    private static String error(String date, String begin, String end) {
+        return TimesheetEntry.validate(date, begin, end, NOW).error();
     }
 
     @Test
     void rejectsImpossibleDates() {
-        assertEquals(TimesheetEntry.INVALID_DATE, error("2026-11-31", "09:00", "10:00", 1));
-        assertEquals(TimesheetEntry.INVALID_DATE, error("2026-1-03", "09:00", "10:00", 1));
+        assertEquals(TimesheetEntry.INVALID_DATE, error("2026-11-31", "09:00", "10:00"));
+        assertEquals(TimesheetEntry.INVALID_DATE, error("2026-1-03", "09:00", "10:00"));
     }
 
     @Test
     void rejectsMalformedTimes() {
-        assertEquals(TimesheetEntry.INVALID_TIME, error("2026-11-03", "24:00", "10:00", 1));
-        assertEquals(TimesheetEntry.INVALID_TIME, error("2026-11-03", "09:00", "9:30", 1));
+        assertEquals(TimesheetEntry.INVALID_TIME, error("2026-11-03", "24:00", "10:00"));
+        assertEquals(TimesheetEntry.INVALID_TIME, error("2026-11-03", "09:00", "9:30"));
     }
 
     @Test
     void rejectsEndBeforeBegin() {
-        assertEquals(TimesheetEntry.INVALID_RANGE, error("2026-11-03", "10:00", "09:00", 1));
+        assertEquals(TimesheetEntry.INVALID_RANGE, error("2026-11-03", "10:00", "09:00"));
     }
 
     @Test
     void namesBeginIfBothTimesAreAffectedByDst() {
         Clock march = Clock.fixed(LocalDateTime.of(2027, 3, 29, 10, 0).atZone(BERLIN).toInstant(), BERLIN);
-        String error = TimesheetEntry.validate("2027-03-28", "02:10", "02:40", 1, 1, march).error();
+        String error = TimesheetEntry.validate("2027-03-28", "02:10", "02:40", march).error();
         assertEquals("Invalid time: 02:10 does not exist or is ambiguous on 2027-03-28 because of a daylight "
                 + "saving time change.", error);
-    }
-
-    @Test
-    void checksIdsAfterThePeriod() {
-        assertEquals(TimesheetEntry.INVALID_IDS, error("2026-11-03", "09:00", "10:00", -1));
     }
 
     @Test
@@ -72,14 +67,14 @@ class TimesheetEntryTest {
     @Test
     void entrySpanningDstStartCountsRealElapsedTime() {
         Clock march = Clock.fixed(LocalDateTime.of(2027, 3, 29, 10, 0).atZone(BERLIN).toInstant(), BERLIN);
-        TimesheetEntry entry = TimesheetEntry.validate("2027-03-28", "01:00", "04:00", 1, 1, march).entry();
+        TimesheetEntry entry = TimesheetEntry.validate("2027-03-28", "01:00", "04:00", march).entry();
         assertEquals("01:00-04:00 (2.0 h)", entry.timeRange());
     }
 
     @Test
     void touchingAtTheBeginIsNoOverlap() {
         TimesheetEntry entry = valid("2026-11-03", "09:00", "12:30");
-        ExistingTimesheet before = new ExistingTimesheet(1, OffsetDateTime.parse("2026-11-03T08:00:00+01:00"),
+        ExistingTimesheet before = new ExistingTimesheet(1, 12, OffsetDateTime.parse("2026-11-03T08:00:00+01:00"),
                 OffsetDateTime.parse("2026-11-03T09:00:00+01:00"));
         assertTrue(entry.earliestOverlap(List.of(before)).isEmpty());
     }
@@ -87,13 +82,13 @@ class TimesheetEntryTest {
     @Test
     void runningEntryStartedLaterDoesNotOverlap() {
         TimesheetEntry entry = valid("2026-11-03", "09:00", "12:30");
-        ExistingTimesheet running = new ExistingTimesheet(1, OffsetDateTime.parse("2026-11-03T12:30:00+01:00"), null);
+        ExistingTimesheet running = new ExistingTimesheet(1, 12, OffsetDateTime.parse("2026-11-03T12:30:00+01:00"), null);
         assertTrue(entry.earliestOverlap(List.of(running)).isEmpty());
     }
 
     @Test
     void describesInClockZone() {
-        ExistingTimesheet utc = new ExistingTimesheet(1, OffsetDateTime.parse("2026-11-03T10:00:00Z"),
+        ExistingTimesheet utc = new ExistingTimesheet(1, 12, OffsetDateTime.parse("2026-11-03T10:00:00Z"),
                 OffsetDateTime.parse("2026-11-03T11:00:00Z"));
         assertEquals("2026-11-03 11:00-12:00", TimesheetEntry.describe(utc, BERLIN));
     }

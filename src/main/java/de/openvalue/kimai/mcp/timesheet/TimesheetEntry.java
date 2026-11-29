@@ -28,7 +28,6 @@ record TimesheetEntry(LocalDate date, LocalTime begin, LocalTime end, ZonedDateT
     static final String INVALID_TIME = "Invalid time: begin and end must be HH:mm.";
     static final String INVALID_RANGE = "Invalid time range: end must be after begin.";
     static final String OUTSIDE_PERIOD = "Entries can only be created from the 1st of the current month up to now.";
-    static final String INVALID_IDS = "projectId and activityId must be positive integers.";
 
     private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final Pattern TIME_PATTERN = Pattern.compile("([01]\\d|2[0-3]):[0-5]\\d");
@@ -42,7 +41,7 @@ record TimesheetEntry(LocalDate date, LocalTime begin, LocalTime end, ZonedDateT
     }
 
     /** Validates the tool arguments in a fixed order and stops at the first violated rule. */
-    static Validation validate(String date, String begin, String end, long projectId, long activityId, Clock clock) {
+    static Validation validate(String date, String begin, String end, Clock clock) {
         if (date == null || !DATE_PATTERN.matcher(date).matches()) {
             return invalid(INVALID_DATE);
         }
@@ -74,9 +73,6 @@ record TimesheetEntry(LocalDate date, LocalTime begin, LocalTime end, ZonedDateT
         if (day.isBefore(today.withDayOfMonth(1)) || day.isAfter(today)
                 || endAt.toInstant().isAfter(clock.instant())) {
             return invalid(OUTSIDE_PERIOD);
-        }
-        if (projectId <= 0 || activityId <= 0) {
-            return invalid(INVALID_IDS);
         }
         return new Validation(new TimesheetEntry(day, beginTime, endTime, beginAt, endAt), null);
     }

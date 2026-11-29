@@ -16,10 +16,9 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
- * Read-only Kimai client: sends only GET requests (timesheets, project and activity names).
+ * Read-only Kimai client: sends only GET requests (timesheets, visible projects and activities).
  * Writes go through {@code KimaiWriteClient} (spec 002). The API token is only ever put into
  * the Authorization header; it never appears in exceptions or logs.
  */
@@ -44,8 +43,19 @@ public class KimaiClient {
     @Inject
     ObjectMapper objectMapper;
 
-    /** An existing timesheet with its Kimai ID; {@code end} is {@code null} for a running entry. */
-    public record ExistingTimesheet(long id, OffsetDateTime begin, OffsetDateTime end) {
+    /**
+     * An existing timesheet with its Kimai ID and project ID; {@code end} is {@code null} for a
+     * running entry.
+     */
+    public record ExistingTimesheet(long id, long project, OffsetDateTime begin, OffsetDateTime end) {
+    }
+
+    /** A visible Kimai project; {@code customer} is Kimai's {@code parentTitle}. */
+    public record Project(long id, String name, String customer) {
+    }
+
+    /** A visible Kimai activity. */
+    public record Activity(long id, String name) {
     }
 
     /** Fetches all pages of timesheets between {@code begin} and {@code end} (local date-times). */
@@ -56,23 +66,35 @@ public class KimaiClient {
                 .toList();
     }
 
-    /**
-     * Fetches the name of a Kimai entity, e.g. {@code fetchName(url, token, "projects", 12)} for
-     * {@code GET /api/projects/12}. Returns empty if Kimai answers 404.
-     */
-    public Optional<String> fetchName(String baseUrl, String apiToken, String collection, long id)
-            throws KimaiException {
-        URI uri = URI.create(stripTrailingSlash(baseUrl) + "/api/" + collection + "/" + id);
-        HttpResponse<String> response = send(getRequest(uri, apiToken));
-        int status = response.statusCode();
-        if (status == 404) {
-            return Optional.empty();
+    /** Fetches all visible projects ({@code GET /api/projects?visible=1}). */
+    public List<Project> fetchVisibleProjects(String baseUrl, String apiToken) throws KimaiException {
+        URI uri = URI.create(stripTrailingSlash(baseUrl) + "/api/projects?visible=1");
+        List<Project> projects = new ArrayList<>();
+        for (JsonNode node : getJson(uri, apiToken, "project list")) {
+            projects.add(new Project(node.path("id").asLong(), node.path("name").asText(),
+                    node.path("parentTitle").asText()));
         }
-        checkStatus(status);
+        return projects;
+    }
+
+    /** Fetches all visible activities of a project ({@code GET /api/activities?project=..&visible=1}). */
+    public List<Activity> fetchVisibleActivities(String baseUrl, String apiToken, long projectId)
+            throws KimaiException {
+        URI uri = URI.create(stripTrailingSlash(baseUrl) + "/api/activities?project=" + projectId + "&visible=1");
+        List<Activity> activities = new ArrayList<>();
+        for (JsonNode node : getJson(uri, apiToken, "activity list")) {
+            activities.add(new Activity(node.path("id").asLong(), node.path("name").asText()));
+        }
+        return activities;
+    }
+
+    private JsonNode getJson(URI uri, String apiToken, String what) throws KimaiException {
+        HttpResponse<String> response = send(getRequest(uri, apiToken));
+        checkStatus(response.statusCode());
         try {
-            return Optional.of(objectMapper.readTree(response.body()).path("name").asText());
+            return objectMapper.readTree(response.body());
         } catch (IOException e) {
-            throw new IllegalStateException("Kimai returned an unreadable " + collection + " entry", e);
+            throw new IllegalStateException("Kimai returned an unreadable " + what, e);
         }
     }
 
@@ -132,8 +154,8 @@ public class KimaiClient {
             for (JsonNode node : root) {
                 JsonNode endNode = node.get("end");
                 OffsetDateTime end = endNode == null || endNode.isNull() ? null : parseDateTime(endNode.asText());
-                result.add(new ExistingTimesheet(node.path("id").asLong(), parseDateTime(node.get("begin").asText()),
-                        end));
+                result.add(new ExistingTimesheet(node.path("id").asLong(), node.path("project").asLong(),
+                        parseDateTime(node.get("begin").asText()), end));
             }
             return result;
         } catch (IOException e) {

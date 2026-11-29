@@ -66,8 +66,9 @@ the name `kimai`):
 
 The tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) are only hints
 that a client may ignore. The confirmation, however, is enforced by the server: before
-anything is written, the server sends an MCP elicitation request showing the exact entry,
-and only an explicit accept leads to a write. Clients without elicitation support cannot
+anything is written, the server asks the user via MCP elicitation to pick the project and
+then the activity; the second prompt shows the exact entry, and only an explicit accept
+leads to a write. Clients without elicitation support cannot
 create entries.
 
 Times are sent to Kimai without a time zone offset, so Kimai interprets them in the Kimai
