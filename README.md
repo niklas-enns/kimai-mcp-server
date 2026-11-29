@@ -53,6 +53,27 @@ You can then execute your native executable with: `./target/kimai-mcp-server-1.0
 
 If you want to learn more about building native executables, please consult <https://quarkus.io/guides/maven-tooling>.
 
+## Client permissions
+
+The tool `create_timesheet_entry` writes to Kimai. MCP clients can ask before, or block,
+individual tools. In Claude Code, for example, the following `settings.json` makes the
+client ask before every call of the create tool (assuming the server is registered under
+the name `kimai`):
+
+```json
+{ "permissions": { "ask": ["mcp__kimai__create_timesheet_entry"] } }
+```
+
+The tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) are only hints
+that a client may ignore. The confirmation, however, is enforced by the server: before
+anything is written, the server sends an MCP elicitation request showing the exact entry,
+and only an explicit accept leads to a write. Clients without elicitation support cannot
+create entries.
+
+Times are sent to Kimai without a time zone offset, so Kimai interprets them in the Kimai
+user's time zone. That time zone must match the time zone of the machine running this
+adapter.
+
 ## Related Guides
 
 - MCP Server - STDIO ([guide](https://docs.quarkiverse.io/quarkus-mcp-server/dev/)): The STDIO transport the MCP server.
