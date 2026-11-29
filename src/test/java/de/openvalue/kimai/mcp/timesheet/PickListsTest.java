@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 class PickListsTest {
 
     private static ExistingTimesheet used(long project, String begin) {
-        return new ExistingTimesheet(1, project, OffsetDateTime.parse(begin), null);
+        return new ExistingTimesheet(1, project, 7, null, OffsetDateTime.parse(begin), null);
     }
 
     private static List<Long> ids(List<Project> projects) {

@@ -44,10 +44,11 @@ public class KimaiClient {
     ObjectMapper objectMapper;
 
     /**
-     * An existing timesheet with its Kimai ID and project ID; {@code end} is {@code null} for a
-     * running entry.
+     * An existing timesheet with its Kimai ID, project ID, activity ID and description
+     * ({@code null} if Kimai has none); {@code end} is {@code null} for a running entry.
      */
-    public record ExistingTimesheet(long id, long project, OffsetDateTime begin, OffsetDateTime end) {
+    public record ExistingTimesheet(long id, long project, long activity, String description, OffsetDateTime begin,
+            OffsetDateTime end) {
     }
 
     /** A visible Kimai project; {@code customer} is Kimai's {@code parentTitle}. */
@@ -154,8 +155,11 @@ public class KimaiClient {
             for (JsonNode node : root) {
                 JsonNode endNode = node.get("end");
                 OffsetDateTime end = endNode == null || endNode.isNull() ? null : parseDateTime(endNode.asText());
+                JsonNode descriptionNode = node.get("description");
+                String description = descriptionNode == null || descriptionNode.isNull() ? null
+                        : descriptionNode.asText();
                 result.add(new ExistingTimesheet(node.path("id").asLong(), node.path("project").asLong(),
-                        parseDateTime(node.get("begin").asText()), end));
+                        node.path("activity").asLong(), description, parseDateTime(node.get("begin").asText()), end));
             }
             return result;
         } catch (IOException e) {

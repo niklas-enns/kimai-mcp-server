@@ -5,6 +5,8 @@ import de.openvalue.kimai.mcp.gaps.KimaiClient.Activity;
 import de.openvalue.kimai.mcp.gaps.KimaiClient.ExistingTimesheet;
 import de.openvalue.kimai.mcp.gaps.KimaiClient.KimaiException;
 import de.openvalue.kimai.mcp.gaps.KimaiClient.Project;
+import de.openvalue.kimai.mcp.timesheet.Inference.Inferred;
+import de.openvalue.kimai.mcp.timesheet.Inference.Reason;
 import de.openvalue.kimai.mcp.timesheet.TimesheetEntry.Validation;
 import io.quarkiverse.mcp.server.Elicitation;
 import io.quarkiverse.mcp.server.ElicitationRequest;
@@ -26,9 +28,10 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 /**
- * Spec 002: creates one finished timesheet entry. The user picks the project and the activity
- * via MCP elicitation; accepting the activity prompt is the confirmation. Fails closed: without
- * an explicit {@code accept} of an offered value, nothing is written.
+ * Spec 002: creates one finished timesheet entry. Project and activity are inferred where that is
+ * unambiguous (rules 4a–4b) and written directly; whatever can't be inferred is picked by the user
+ * via MCP elicitation. Fails closed: a prompt only continues on an explicit {@code accept} of an
+ * offered value.
  *
  * <p>With a stateful protocol version the prompts are sent as {@code elicitation/create}
  * requests during the call. With a stateless one (MRTR) each prompt ends a round with an
@@ -68,60 +71,78 @@ public class CreateTimesheetEntryTool {
     private record Pick(String value, String notCreated) {
     }
 
-    /** What both prompts show, and the projects on offer (ID to project, in display order). */
+    /**
+     * What the prompts show, the visible projects (ID to project, in display order), the month
+     * timesheets and the hints used for inference.
+     */
     private record Context(String url, String token, TimesheetEntry entry, Optional<String> description,
-            String header, String descriptionLine, Map<String, Project> projects) {
+            Optional<String> projectHint, Optional<String> activityHint, String header, String descriptionLine,
+            Map<String, Project> projects, List<ExistingTimesheet> month) {
 
         String projectMessage() {
             return "Which project should this entry be booked on?" + header + descriptionLine;
         }
 
         String activityMessage(Project project) {
-            return "Create this Kimai timesheet entry?" + header + "\nProject: " + title(project) + descriptionLine
-                    + "\nPick the activity and accept to create it.";
+            return "Create this Kimai timesheet entry?" + header + "\nProject: " + Inference.title(project)
+                    + descriptionLine + "\nPick the activity and accept to create it.";
         }
 
         Map<String, String> projectTitles() {
             Map<String, String> titles = new LinkedHashMap<>();
-            projects.forEach((id, project) -> titles.put(id, title(project)));
+            projects.forEach((id, project) -> titles.put(id, Inference.title(project)));
             return titles;
+        }
+
+        Optional<Inferred<Project>> inferProject() {
+            return Inference.project(List.copyOf(projects.values()), projectHint, description, month);
+        }
+
+        Optional<Inferred<Activity>> inferActivity(Project project, Map<String, Activity> activities) {
+            return Inference.activity(List.copyOf(activities.values()), project.id(), activityHint, description,
+                    month);
         }
     }
 
     @Tool(name = "create_timesheet_entry",
             description = """
                     Creates one finished timesheet entry in Kimai for the user owning the API token. \
-                    Project and activity are not arguments: the user picks both from lists and confirms \
-                    the exact entry before anything is written; nothing is created unless the user accepts. \
-                    The entry must lie between the 1st of the current month and now, must not cross \
-                    midnight and must not overlap existing timesheets.""",
+                    Pass `project` and `activity` as names (not IDs) if they are known from the \
+                    conversation. The tool infers project and activity from these names, from this \
+                    month's entries with the same description, or because there is only one option, \
+                    and then writes the entry directly; it asks the user only for what it can't infer. \
+                    The result states what was set and why. The entry must lie between the 1st of the \
+                    current month and now, must not cross midnight and must not overlap existing \
+                    timesheets.""",
             annotations = @Tool.Annotations(readOnlyHint = false, destructiveHint = false, idempotentHint = false))
     ToolResponse createTimesheetEntry(
             @ToolArg(description = "Date of the entry, YYYY-MM-DD") String date,
             @ToolArg(description = "Local begin time, HH:mm (24 h)") String begin,
             @ToolArg(description = "Local end time, HH:mm (24 h), after begin on the same date") String end,
             @ToolArg(description = "Optional description of the work") Optional<String> description,
+            @ToolArg(description = "Optional project name (not an ID), if known from the conversation; "
+                    + "matched against project and customer names") Optional<String> project,
+            @ToolArg(description = "Optional activity name (not an ID), if known from the conversation")
+            Optional<String> activity,
             Elicitation elicitation) {
-        // 1. Elicitation capability: without it, the entry cannot be confirmed (fail closed).
-        if (elicitation == null || !elicitation.isFormModeSupported()) {
-            return ToolResponse.error(NO_ELICITATION);
-        }
-        // 2. Configuration.
+        // 1. Configuration.
         String url = kimaiUrl.filter(s -> !s.isBlank()).orElse(null);
         String token = apiToken.filter(s -> !s.isBlank()).orElse(null);
         if (url == null || token == null) {
             return ToolResponse.error(NOT_CONFIGURED);
         }
-        // 3. Arguments.
+        // 2. Arguments.
         Validation validation = TimesheetEntry.validate(date, begin, end, clock);
         if (validation.error() != null) {
             return ToolResponse.error(validation.error());
         }
         TimesheetEntry entry = validation.entry();
-        Optional<String> text = description == null ? Optional.empty() : description.filter(d -> !d.isBlank());
+        Optional<String> text = present(description);
+        Optional<String> projectHint = present(project);
+        Optional<String> activityHint = present(activity);
 
         try {
-            // 4. Overlap check over the surrounding days.
+            // 3. Overlap check over the surrounding days.
             List<ExistingTimesheet> existing = kimaiClient.fetchExistingTimesheets(url, token,
                     entry.date().minusDays(1).atStartOfDay(), entry.date().plusDays(1).atStartOfDay());
             Optional<ExistingTimesheet> overlap = entry.earliestOverlap(existing);
@@ -130,7 +151,7 @@ public class CreateTimesheetEntryTool {
                         + TimesheetEntry.describe(overlap.get(), clock.getZone()) + "). Nothing was created.");
             }
 
-            // 5. Visible projects, ordered by this month's use.
+            // 4. Visible projects and the month timesheets (project order and history matches).
             List<Project> projects = kimaiClient.fetchVisibleProjects(url, token);
             LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
             List<ExistingTimesheet> thisMonth = kimaiClient.fetchExistingTimesheets(url, token,
@@ -139,49 +160,68 @@ public class CreateTimesheetEntryTool {
                 return ToolResponse.error(NO_PROJECT);
             }
             Map<String, Project> projectOptions = new LinkedHashMap<>();
-            for (Project project : PickLists.orderProjects(projects, thisMonth)) {
-                projectOptions.put(String.valueOf(project.id()), project);
+            for (Project visible : PickLists.orderProjects(projects, thisMonth)) {
+                projectOptions.put(String.valueOf(visible.id()), visible);
             }
-            Context context = new Context(url, token, entry, text,
+            Context context = new Context(url, token, entry, text, projectHint, activityHint,
                     "\nDate: " + entry.date() + "\nTime: " + entry.timeRange(),
-                    "\nDescription: " + text.orElse("(none)"), projectOptions);
+                    "\nDescription: " + text.orElse("(none)"), projectOptions, thisMonth);
 
-            if (elicitation.isServerInitiatedRequestSupported()) {
+            boolean stateless = elicitation != null && !elicitation.isServerInitiatedRequestSupported();
+            if (!stateless) {
                 return promptDuringCall(elicitation, context);
             }
-            return promptOverRounds(elicitation, context, PromptState.of(date, begin, end, text));
+            return promptOverRounds(elicitation, context,
+                    PromptState.of(date, begin, end, text, projectHint, activityHint));
         } catch (KimaiException e) {
             return ToolResponse.error(e.getMessage());
         }
     }
 
-    /** Steps 6–9 with a stateful protocol version: both prompts are sent during this call. */
+    /** Steps 5–8 with a stateful protocol version: needed prompts are sent during this call. */
     private ToolResponse promptDuringCall(Elicitation elicitation, Context context) throws KimaiException {
-        // 6. Project prompt.
-        Pick projectPick = ask(elicitation, context.projectMessage(), PROJECT, context.projectTitles());
-        if (projectPick.notCreated() != null) {
-            return ToolResponse.success(projectPick.notCreated());
+        // 5. Project inference, otherwise the project prompt.
+        Optional<Inferred<Project>> inferredProject = context.inferProject();
+        Inferred<Project> project;
+        if (inferredProject.isPresent()) {
+            project = inferredProject.get();
+        } else {
+            if (!canPrompt(elicitation)) {
+                return ToolResponse.error(NO_ELICITATION);
+            }
+            Pick projectPick = ask(elicitation, context.projectMessage(), PROJECT, context.projectTitles());
+            if (projectPick.notCreated() != null) {
+                return ToolResponse.success(projectPick.notCreated());
+            }
+            project = new Inferred<>(context.projects().get(projectPick.value()), Reason.PICKED);
         }
-        Project project = context.projects().get(projectPick.value());
 
-        // 7. Visible activities of the picked project.
-        Map<String, Activity> activities = activityOptions(context, project);
+        // 6. Visible activities of the project.
+        Map<String, Activity> activities = activityOptions(context, project.value());
         if (activities.isEmpty()) {
-            return noActivity(project);
+            return noActivity(project.value());
         }
 
-        // 8. Activity prompt; accepting it is the confirmation.
-        Pick activityPick = ask(elicitation, context.activityMessage(project), ACTIVITY, activityTitles(activities));
+        // 7. Activity inference, otherwise the activity prompt.
+        Optional<Inferred<Activity>> inferredActivity = context.inferActivity(project.value(), activities);
+        if (inferredActivity.isPresent()) {
+            return create(context, project, inferredActivity.get());
+        }
+        if (!canPrompt(elicitation)) {
+            return ToolResponse.error(NO_ELICITATION);
+        }
+        Pick activityPick = ask(elicitation, context.activityMessage(project.value()), ACTIVITY,
+                activityTitles(activities));
         if (activityPick.notCreated() != null) {
             return ToolResponse.success(activityPick.notCreated());
         }
 
-        // 9. The single write.
-        return create(context, project, activities.get(activityPick.value()));
+        // 8. The single write.
+        return create(context, project, new Inferred<>(activities.get(activityPick.value()), Reason.PICKED));
     }
 
     /**
-     * Steps 6–9 with a stateless protocol version (spec 002, rules 14b–14f). Steps 1–5 already
+     * Steps 5–8 with a stateless protocol version (spec 002, rules 14b–14f). Steps 1–4 already
      * ran again in this round; which prompt is answered follows from the echoed request state,
      * which is checked against this call's arguments and never trusted beyond that.
      */
@@ -189,7 +229,14 @@ public class CreateTimesheetEntryTool {
             throws KimaiException {
         String rawState = elicitation.requestState();
         if (rawState == null) {
-            // First round: ask for the project.
+            // First round: infer the project, otherwise ask for it.
+            Optional<Inferred<Project>> inferredProject = context.inferProject();
+            if (inferredProject.isPresent()) {
+                return activityStep(elicitation, context, expected, inferredProject.get());
+            }
+            if (!canPrompt(elicitation)) {
+                return ToolResponse.error(NO_ELICITATION);
+            }
             throw elicitation.inputRequired()
                     .addElicitationRequest(PROJECT, request(elicitation, context.projectMessage(), PROJECT,
                             context.projectTitles()))
@@ -202,25 +249,16 @@ public class CreateTimesheetEntryTool {
         }
 
         if (state.get().project() == null) {
-            // 6. The project prompt was answered.
+            // 5. The project prompt was answered.
             Pick projectPick = evaluate(elicitation, PROJECT, context.projectTitles());
             if (projectPick.notCreated() != null) {
                 return ToolResponse.success(projectPick.notCreated());
             }
-            Project project = context.projects().get(projectPick.value());
-            // 7. Visible activities of the picked project, then 8. ask for the activity.
-            Map<String, Activity> activities = activityOptions(context, project);
-            if (activities.isEmpty()) {
-                return noActivity(project);
-            }
-            throw elicitation.inputRequired()
-                    .addElicitationRequest(ACTIVITY, request(elicitation, context.activityMessage(project), ACTIVITY,
-                            activityTitles(activities)))
-                    .setRequestState(expected.withProject(projectPick.value()).encode())
-                    .build();
+            return activityStep(elicitation, context, expected,
+                    new Inferred<>(context.projects().get(projectPick.value()), Reason.PICKED));
         }
 
-        // 8. The activity prompt was answered; the picked project must still be on offer.
+        // 7. The activity prompt was answered; the bound project must still be visible.
         Project project = context.projects().get(state.get().project());
         if (project == null) {
             return ToolResponse.success(CANCELLED);
@@ -234,8 +272,44 @@ public class CreateTimesheetEntryTool {
             return ToolResponse.success(activityPick.notCreated());
         }
 
-        // 9. The single write.
-        return create(context, project, activities.get(activityPick.value()));
+        // 8. The single write; the project is reported as it was set in the earlier round.
+        return create(context, new Inferred<>(project, state.get().projectReason()),
+                new Inferred<>(activities.get(activityPick.value()), Reason.PICKED));
+    }
+
+    /**
+     * Steps 6–8 in a stateless round once the project is known: writes if the activity is
+     * inferred, otherwise ends the round with the activity prompt.
+     */
+    private ToolResponse activityStep(Elicitation elicitation, Context context, PromptState expected,
+            Inferred<Project> project) throws KimaiException {
+        Map<String, Activity> activities = activityOptions(context, project.value());
+        if (activities.isEmpty()) {
+            return noActivity(project.value());
+        }
+        Optional<Inferred<Activity>> inferredActivity = context.inferActivity(project.value(), activities);
+        if (inferredActivity.isPresent()) {
+            return create(context, project, inferredActivity.get());
+        }
+        if (!canPrompt(elicitation)) {
+            return ToolResponse.error(NO_ELICITATION);
+        }
+        throw elicitation.inputRequired()
+                .addElicitationRequest(ACTIVITY, request(elicitation, context.activityMessage(project.value()),
+                        ACTIVITY, activityTitles(activities)))
+                .setRequestState(expected.withProject(String.valueOf(project.value().id()), project.reason())
+                        .encode())
+                .build();
+    }
+
+    /** Rule 9: prompts need the client's elicitation capability (form mode). */
+    private static boolean canPrompt(Elicitation elicitation) {
+        return elicitation != null && elicitation.isFormModeSupported();
+    }
+
+    /** Missing, empty or blank-only values are absent. */
+    private static Optional<String> present(Optional<String> value) {
+        return value == null ? Optional.empty() : value.filter(v -> !v.isBlank());
     }
 
     private Map<String, Activity> activityOptions(Context context, Project project) throws KimaiException {
@@ -258,16 +332,14 @@ public class CreateTimesheetEntryTool {
                 + "\". Nothing was created.");
     }
 
-    private ToolResponse create(Context context, Project project, Activity activity) throws KimaiException {
+    private ToolResponse create(Context context, Inferred<Project> project, Inferred<Activity> activity)
+            throws KimaiException {
         TimesheetEntry entry = context.entry();
-        long id = kimaiWriteClient.createTimesheet(entry.beginLocal(), entry.endLocal(), project.id(),
-                activity.id(), context.description());
+        long id = kimaiWriteClient.createTimesheet(entry.beginLocal(), entry.endLocal(), project.value().id(),
+                activity.value().id(), context.description());
         return ToolResponse.success("Created timesheet " + id + " on " + entry.date() + " " + entry.timeRange()
-                + ", project \"" + project.name() + "\", activity \"" + activity.name() + "\".");
-    }
-
-    private static String title(Project project) {
-        return project.name() + " (" + project.customer() + ")";
+                + ", project \"" + Inference.title(project.value()) + "\"" + project.reason().marker()
+                + ", activity \"" + activity.value().name() + "\"" + activity.reason().marker() + ".");
     }
 
     /** A single-select prompt for {@code property} over {@code options} (value to title, in display order). */

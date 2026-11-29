@@ -74,7 +74,7 @@ class TimesheetEntryTest {
     @Test
     void touchingAtTheBeginIsNoOverlap() {
         TimesheetEntry entry = valid("2026-11-03", "09:00", "12:30");
-        ExistingTimesheet before = new ExistingTimesheet(1, 12, OffsetDateTime.parse("2026-11-03T08:00:00+01:00"),
+        ExistingTimesheet before = new ExistingTimesheet(1, 12, 7, null, OffsetDateTime.parse("2026-11-03T08:00:00+01:00"),
                 OffsetDateTime.parse("2026-11-03T09:00:00+01:00"));
         assertTrue(entry.earliestOverlap(List.of(before)).isEmpty());
     }
@@ -82,13 +82,14 @@ class TimesheetEntryTest {
     @Test
     void runningEntryStartedLaterDoesNotOverlap() {
         TimesheetEntry entry = valid("2026-11-03", "09:00", "12:30");
-        ExistingTimesheet running = new ExistingTimesheet(1, 12, OffsetDateTime.parse("2026-11-03T12:30:00+01:00"), null);
+        ExistingTimesheet running = new ExistingTimesheet(1, 12, 7, null,
+                OffsetDateTime.parse("2026-11-03T12:30:00+01:00"), null);
         assertTrue(entry.earliestOverlap(List.of(running)).isEmpty());
     }
 
     @Test
     void describesInClockZone() {
-        ExistingTimesheet utc = new ExistingTimesheet(1, 12, OffsetDateTime.parse("2026-11-03T10:00:00Z"),
+        ExistingTimesheet utc = new ExistingTimesheet(1, 12, 7, null, OffsetDateTime.parse("2026-11-03T10:00:00Z"),
                 OffsetDateTime.parse("2026-11-03T11:00:00Z"));
         assertEquals("2026-11-03 11:00-12:00", TimesheetEntry.describe(utc, BERLIN));
     }

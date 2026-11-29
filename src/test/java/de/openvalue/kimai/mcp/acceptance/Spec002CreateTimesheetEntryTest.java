@@ -25,29 +25,28 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Acceptance tests for spec 002 with the default setup: now is 2026-11-18 10:00
- * Europe/Berlin, Kimai URL and API token set, client declares elicitation, Kimai returns
- * project 12 "Website Relaunch" (ACME), activity 7 "Development", no timesheets, and
- * answers the POST with id 4711.
+ * Europe/Berlin, Kimai URL and API token set, client declares elicitation (stateful
+ * protocol version), Kimai returns projects 12 "Website Relaunch" (ACME) and 20
+ * "Accounting" (Internal), activities 7 "Development" and 8 "Meetings" for both, no
+ * timesheets, and answers the POST with id 4711.
  */
 @QuarkusTest
 @WithTestResource(Spec002WireMockResource.class)
 class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
 
-    private static final String DEFAULT_BODY = "{\"begin\":\"2026-11-03T09:00:00\",\"end\":\"2026-11-03T12:30:00\","
-            + "\"project\":12,\"activity\":7,\"description\":\"Fix login bug\"}";
     private static final String OUTSIDE_PERIOD =
             "Entries can only be created from the 1st of the current month up to now.";
-    private static final String DECLINED = "Not created: the user declined the entry.";
-    private static final String CANCELLED = "Not created: the confirmation was cancelled.";
+    private static final String PROJECTS_OF_AC_10 =
+            "[{\"id\":13,\"name\":\"Website Relaunch\",\"parentTitle\":\"Globex\"},"
+                    + "{\"id\":12,\"name\":\"Website Relaunch\",\"parentTitle\":\"ACME\"}]";
 
     @Test
     @DisplayName("AC-1: Project prompt")
     void ac01_projectPrompt() {
         call(defaultArgs(), cancel());
 
-        assertEquals("Which project should this entry be booked on?\nDate: 2026-11-03\n"
-                + "Time: 09:00-12:30 (3.5 h)\nDescription: Fix login bug", message(0));
-        assertEquals(new JsonArray().add(option("12", "Website Relaunch (ACME)")), oneOf(0, "project"));
+        assertEquals(PROJECT_MESSAGE, message(0));
+        assertEquals(defaultProjectOptions(), oneOf(0, "project"));
     }
 
     @Test
@@ -58,10 +57,8 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
         kimai.verify(getRequestedFor(urlPathEqualTo("/api/activities"))
                 .withQueryParam("project", equalTo("12"))
                 .withQueryParam("visible", equalTo("1")));
-        assertEquals("Create this Kimai timesheet entry?\nDate: 2026-11-03\nTime: 09:00-12:30 (3.5 h)\n"
-                + "Project: Website Relaunch (ACME)\nDescription: Fix login bug\n"
-                + "Pick the activity and accept to create it.", message(1));
-        assertEquals(new JsonArray().add(option("7", "Development")), oneOf(1, "activity"));
+        assertEquals(ACTIVITY_MESSAGE, message(1));
+        assertEquals(defaultActivityOptions(), oneOf(1, "activity"));
     }
 
     @Test
@@ -81,12 +78,12 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     }
 
     @Test
-    @DisplayName("AC-4: Success result")
-    void ac04_successResult() {
+    @DisplayName("AC-4: Success result with picked values")
+    void ac04_successResultWithPickedValues() {
         ToolResult result = call(defaultArgs(), userAccepts());
 
         assertSuccess(result, "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
-                + "project \"Website Relaunch\", activity \"Development\".");
+                + "project \"Website Relaunch (ACME)\", activity \"Development\".");
     }
 
     @Test
@@ -136,9 +133,11 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
                 + "{\"id\":20,\"name\":\"Accounting\",\"parentTitle\":\"Internal\"},"
                 + "{\"id\":30,\"name\":\"Zoo App\",\"parentTitle\":\"Beta\"},"
                 + "{\"id\":40,\"name\":\"Backoffice\",\"parentTitle\":\"Internal\"}]");
-        kimaiReturnsTimesheetsFor("2026-11-01T00:00:00", "2026-11-18T10:00:00",
-                "{\"id\":1,\"project\":30,\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}",
-                "{\"id\":2,\"project\":20,\"begin\":\"2026-11-12T09:00:00+0100\",\"end\":\"2026-11-12T10:00:00+0100\"}");
+        kimaiReturnsForMonthQuery(
+                "{\"id\":1,\"project\":30,\"activity\":7,\"description\":null,"
+                        + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}",
+                "{\"id\":2,\"project\":20,\"activity\":7,\"description\":null,"
+                        + "\"begin\":\"2026-11-12T09:00:00+0100\",\"end\":\"2026-11-12T10:00:00+0100\"}");
 
         call(defaultArgs(), cancel());
 
@@ -148,21 +147,17 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     @Test
     @DisplayName("AC-10: Same project name for two customers")
     void ac10_sameProjectNameForTwoCustomers() {
-        kimaiReturnsProjects("[{\"id\":13,\"name\":\"Website Relaunch\",\"parentTitle\":\"Globex\"},"
-                + "{\"id\":12,\"name\":\"Website Relaunch\",\"parentTitle\":\"ACME\"}]");
+        kimaiReturnsProjects(PROJECTS_OF_AC_10);
 
         call(defaultArgs(), cancel());
 
-        assertEquals(new JsonArray()
-                        .add(option("12", "Website Relaunch (ACME)"))
-                        .add(option("13", "Website Relaunch (Globex)")),
-                oneOf(0, "project"));
+        assertEquals(projectOptionsOfAc10(), oneOf(0, "project"));
     }
 
     @Test
     @DisplayName("AC-11: Activities are sorted by name")
     void ac11_activitiesAreSortedByName() {
-        kimaiReturnsActivities("[{\"id\":9,\"name\":\"meetings\"},{\"id\":7,\"name\":\"Development\"}]");
+        kimaiReturnsActivities(12, "[{\"id\":9,\"name\":\"meetings\"},{\"id\":7,\"name\":\"Development\"}]");
 
         call(defaultArgs(), accept("project", "12"), cancel());
 
@@ -184,7 +179,7 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     @Test
     @DisplayName("AC-13: No visible activity")
     void ac13_noVisibleActivity() {
-        kimaiReturnsActivities("[]");
+        kimaiReturnsActivities(12, "[]");
 
         ToolResult result = call(defaultArgs(), accept("project", "12"), cancel());
 
@@ -193,13 +188,12 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     }
 
     @Test
-    @DisplayName("AC-14: Client without elicitation fails closed")
-    void ac14_clientWithoutElicitationFailsClosed() {
+    @DisplayName("AC-14: Client without elicitation fails closed when a prompt is needed")
+    void ac14_clientWithoutElicitationFailsClosedWhenAPromptIsNeeded() {
         ToolResult result = callWithoutElicitation(defaultArgs());
 
-        assertError(result, "The MCP client does not support elicitation, so the entry cannot be confirmed. "
-                + "Nothing was created.");
-        assertNoKimaiRequest();
+        assertError(result, NO_ELICITATION);
+        assertNoNonGetRequest();
     }
 
     @Test
@@ -249,7 +243,7 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
         ToolResult result = call(args, userAccepts());
 
         assertEquals("Created timesheet 4711 on 2026-11-03 09:00-12:00 (3.0 h), "
-                + "project \"Website Relaunch\", activity \"Development\".", result.text());
+                + "project \"Website Relaunch (ACME)\", activity \"Development\".", result.text());
     }
 
     @Test
@@ -483,7 +477,7 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
         assertEquals(Boolean.FALSE, annotations.getBoolean("idempotentHint"), "idempotentHint in " + annotations);
         JsonObject properties = tool.getJsonObject("inputSchema", new JsonObject())
                 .getJsonObject("properties", new JsonObject());
-        assertEquals(Set.of("date", "begin", "end", "description"), properties.fieldNames(),
+        assertEquals(Set.of("date", "begin", "end", "description", "project", "activity"), properties.fieldNames(),
                 "Tool arguments in " + tool);
     }
 
@@ -548,5 +542,199 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
 
         assertTrue(messageLines(0).contains("Time: 01:00-04:00 (4.0 h)"),
                 "Project prompt must contain the line 'Time: 01:00-04:00 (4.0 h)': " + message(0));
+    }
+
+    // ---------------------------------------------------------------- inference (rules 4a–4d)
+
+    @Test
+    @DisplayName("AC-58: Project inferred from a hint skips the project prompt")
+    void ac58_projectInferredFromAHintSkipsTheProjectPrompt() {
+        call(defaultArgsWith("project", "relaunch"), cancel());
+
+        assertEquals(ACTIVITY_MESSAGE, message(0), "The first elicitation request must be the activity prompt");
+    }
+
+    @Test
+    @DisplayName("AC-59: Inferred project and picked activity are reported")
+    void ac59_inferredProjectAndPickedActivityAreReported() {
+        ToolResult result = call(defaultArgsWith("project", "relaunch"), accept("activity", "7"));
+
+        assertSinglePostWithDefaultBody();
+        assertSuccess(result, "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
+                + "project \"Website Relaunch (ACME)\" (inferred from hint), activity \"Development\".");
+    }
+
+    @Test
+    @DisplayName("AC-60: Both inferred from hints are written without a prompt")
+    void ac60_bothInferredFromHintsAreWrittenWithoutAPrompt() {
+        ToolResult result = call(defaultArgsWithHints("Website Relaunch", "development"));
+
+        assertNoElicitation();
+        assertSinglePostWithDefaultBody();
+        assertSuccess(result, "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
+                + "project \"Website Relaunch (ACME)\" (inferred from hint), "
+                + "activity \"Development\" (inferred from hint).");
+    }
+
+    @Test
+    @DisplayName("AC-61: Project hint matching the customer")
+    void ac61_projectHintMatchingTheCustomer() {
+        call(defaultArgsWithHints("acme", "development"));
+
+        assertNoElicitation();
+        JsonObject body = singlePostBody();
+        assertEquals(12, ((Number) body.getValue("project")).intValue(), "project in " + body);
+    }
+
+    @Test
+    @DisplayName("AC-62: Exact name match wins over substring matches")
+    void ac62_exactNameMatchWinsOverSubstringMatches() {
+        kimaiReturnsActivities(12, "[{\"id\":7,\"name\":\"Development\"},{\"id\":9,\"name\":\"Development Support\"}]");
+
+        call(defaultArgsWithHints("relaunch", "Development"));
+
+        assertNoElicitation();
+        JsonObject body = singlePostBody();
+        assertEquals(7, ((Number) body.getValue("activity")).intValue(), "activity in " + body);
+    }
+
+    @Test
+    @DisplayName("AC-63: Ambiguous project hint leads to the project prompt")
+    void ac63_ambiguousProjectHintLeadsToTheProjectPrompt() {
+        kimaiReturnsProjects(PROJECTS_OF_AC_10);
+
+        call(defaultArgsWith("project", "website"), cancel());
+
+        assertEquals(projectOptionsOfAc10(), oneOf(0, "project"));
+    }
+
+    @Test
+    @DisplayName("AC-64: Project and activity inferred from earlier entries")
+    void ac64_projectAndActivityInferredFromEarlierEntries() {
+        history12_7();
+
+        ToolResult result = call(defaultArgs());
+
+        assertNoElicitation();
+        assertSinglePostWithDefaultBody();
+        assertSuccess(result, "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
+                + "project \"Website Relaunch (ACME)\" (inferred from earlier entries), "
+                + "activity \"Development\" (inferred from earlier entries).");
+    }
+
+    @Test
+    @DisplayName("AC-65: History matching ignores case and surrounding blanks")
+    void ac65_historyMatchingIgnoresCaseAndSurroundingBlanks() {
+        history12_7();
+
+        call(defaultArgsWith("description", " FIX LOGIN BUG "));
+
+        assertNoElicitation();
+        assertEquals(1, timesheetPosts().size(), "Expected exactly one POST /api/timesheets");
+    }
+
+    @Test
+    @DisplayName("AC-66: Disagreeing history infers only the project")
+    void ac66_disagreeingHistoryInfersOnlyTheProject() {
+        kimaiReturnsForMonthQuery(
+                "{\"id\":1,\"project\":12,\"activity\":7,\"description\":\"Fix login bug\","
+                        + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}",
+                "{\"id\":2,\"project\":12,\"activity\":8,\"description\":\"Fix login bug\","
+                        + "\"begin\":\"2026-11-12T09:00:00+0100\",\"end\":\"2026-11-12T10:00:00+0100\"}");
+
+        call(defaultArgs(), cancel());
+
+        assertEquals(ACTIVITY_MESSAGE, message(0), "The first elicitation request must be the activity prompt");
+    }
+
+    @Test
+    @DisplayName("AC-67: Unmatched hint falls back to earlier entries")
+    void ac67_unmatchedHintFallsBackToEarlierEntries() {
+        history12_7();
+
+        ToolResult result = call(defaultArgsWith("project", "Foo"));
+
+        assertNoElicitation();
+        assertTrue(result.text().contains("project \"Website Relaunch (ACME)\" (inferred from earlier entries)"),
+                "Result text: " + result.text());
+    }
+
+    @Test
+    @DisplayName("AC-68: Hint wins over earlier entries, and history of other projects is ignored")
+    void ac68_hintWinsOverEarlierEntriesAndHistoryOfOtherProjectsIsIgnored() {
+        history12_7();
+
+        call(defaultArgsWith("project", "accounting"), cancel());
+
+        oneOf(0, "activity");
+        assertTrue(messageLines(0).contains("Project: Accounting (Internal)"),
+                "Activity prompt must contain the line 'Project: Accounting (Internal)': " + message(0));
+    }
+
+    @Test
+    @DisplayName("AC-69: History pointing to an invisible project is not used")
+    void ac69_historyPointingToAnInvisibleProjectIsNotUsed() {
+        kimaiReturnsForMonthQuery(
+                "{\"id\":1,\"project\":99,\"activity\":7,\"description\":\"Fix login bug\","
+                        + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}");
+
+        call(defaultArgs(), cancel());
+
+        assertEquals(defaultProjectOptions(), oneOf(0, "project"));
+    }
+
+    @Test
+    @DisplayName("AC-70: No history inference without description")
+    void ac70_noHistoryInferenceWithoutDescription() {
+        kimaiReturnsForMonthQuery(
+                "{\"id\":1,\"project\":12,\"activity\":7,\"description\":null,"
+                        + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}");
+        Map<String, Object> args = defaultArgs();
+        args.remove("description");
+
+        call(args, cancel());
+
+        oneOf(0, "project");
+    }
+
+    @Test
+    @DisplayName("AC-71: Single visible project is inferred")
+    void ac71_singleVisibleProjectIsInferred() {
+        kimaiReturnsProjects("[{\"id\":12,\"name\":\"Website Relaunch\",\"parentTitle\":\"ACME\"}]");
+
+        call(defaultArgs(), cancel());
+
+        assertEquals(ACTIVITY_MESSAGE, message(0), "The first elicitation request must be the activity prompt");
+    }
+
+    @Test
+    @DisplayName("AC-72: Single visible activity after a picked project is written directly")
+    void ac72_singleVisibleActivityAfterAPickedProjectIsWrittenDirectly() {
+        kimaiReturnsActivities(12, "[{\"id\":7,\"name\":\"Development\"}]");
+
+        ToolResult result = call(defaultArgs(), accept("project", "12"));
+
+        assertEquals(1, elicitations.size(), "No second elicitation request expected: " + elicitations);
+        assertSinglePostWithDefaultBody();
+        assertSuccess(result, "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
+                + "project \"Website Relaunch (ACME)\", activity \"Development\" (only option).");
+    }
+
+    @Test
+    @DisplayName("AC-73: Fully inferred entry needs no elicitation capability")
+    void ac73_fullyInferredEntryNeedsNoElicitationCapability() {
+        ToolResult result = callWithoutElicitation(defaultArgsWithHints("relaunch", "development"));
+
+        assertSinglePostWithDefaultBody();
+        assertFalse(result.isError(), "Expected isError: false but got: " + result);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    /** The project {@code oneOf} entries of AC-10. */
+    private static JsonArray projectOptionsOfAc10() {
+        return new JsonArray()
+                .add(option("12", "Website Relaunch (ACME)"))
+                .add(option("13", "Website Relaunch (Globex)"));
     }
 }

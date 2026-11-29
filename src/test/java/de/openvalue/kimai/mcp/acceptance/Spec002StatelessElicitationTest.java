@@ -5,8 +5,8 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import io.quarkiverse.mcp.server.test.McpAssured;
@@ -34,15 +34,6 @@ import org.junit.jupiter.api.Test;
 class Spec002StatelessElicitationTest extends Spec002AcceptanceSupport {
 
     private static final String STATELESS = "2026-07-28";
-    private static final String DEFAULT_BODY = "{\"begin\":\"2026-11-03T09:00:00\",\"end\":\"2026-11-03T12:30:00\","
-            + "\"project\":12,\"activity\":7,\"description\":\"Fix login bug\"}";
-    private static final String PROJECT_MESSAGE = "Which project should this entry be booked on?\nDate: 2026-11-03\n"
-            + "Time: 09:00-12:30 (3.5 h)\nDescription: Fix login bug";
-    private static final String ACTIVITY_MESSAGE = "Create this Kimai timesheet entry?\nDate: 2026-11-03\n"
-            + "Time: 09:00-12:30 (3.5 h)\nProject: Website Relaunch (ACME)\nDescription: Fix login bug\n"
-            + "Pick the activity and accept to create it.";
-    private static final String DECLINED = "Not created: the user declined the entry.";
-    private static final String CANCELLED = "Not created: the confirmation was cancelled.";
 
     private McpStreamableTestClient statelessClient;
 
@@ -61,13 +52,10 @@ class Spec002StatelessElicitationTest extends Spec002AcceptanceSupport {
 
         assertEquals("input_required", result.getString("resultType"), "Result: " + result);
         assertFalse(result.getString("requestState", "").isEmpty(), "requestState must be set: " + result);
-        JsonObject inputRequests = result.getJsonObject("inputRequests");
-        assertEquals(1, inputRequests.size(), "Exactly one input request expected: " + inputRequests);
-        JsonObject request = inputRequests.getJsonObject("project");
-        assertNotNull(request, "Input request under key 'project' expected: " + inputRequests);
+        JsonObject request = singleInputRequest(result, "project");
         assertEquals("elicitation/create", request.getString("method"));
         assertEquals(PROJECT_MESSAGE, request.getJsonObject("params").getString("message"));
-        assertEquals(new JsonArray().add(option("12", "Website Relaunch (ACME)")), oneOfOf(request, "project"));
+        assertEquals(defaultProjectOptions(), oneOfOf(request, "project"));
         assertNoElicitation();
         assertNoNonGetRequest();
     }
@@ -79,13 +67,10 @@ class Spec002StatelessElicitationTest extends Spec002AcceptanceSupport {
         JsonObject second = round(defaultArgs(), first.getString("requestState"), answer("project", accept("project", "12")));
 
         assertEquals("input_required", second.getString("resultType"), "Result: " + second);
-        JsonObject inputRequests = second.getJsonObject("inputRequests");
-        assertEquals(1, inputRequests.size(), "Exactly one input request expected: " + inputRequests);
-        JsonObject request = inputRequests.getJsonObject("activity");
-        assertNotNull(request, "Input request under key 'activity' expected: " + inputRequests);
+        JsonObject request = singleInputRequest(second, "activity");
         assertEquals("elicitation/create", request.getString("method"));
         assertEquals(ACTIVITY_MESSAGE, request.getJsonObject("params").getString("message"));
-        assertEquals(new JsonArray().add(option("7", "Development")), oneOfOf(request, "activity"));
+        assertEquals(defaultActivityOptions(), oneOfOf(request, "activity"));
         assertNoNonGetRequest();
     }
 
@@ -97,7 +82,7 @@ class Spec002StatelessElicitationTest extends Spec002AcceptanceSupport {
         kimai.verify(1, postRequestedFor(urlPathEqualTo("/api/timesheets")).withRequestBody(equalToJson(DEFAULT_BODY)));
         assertEquals(1, nonGetRequests().size(), "Exactly one non-GET request expected: " + nonGetRequests());
         assertSuccess(toolResult(last), "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
-                + "project \"Website Relaunch\", activity \"Development\".");
+                + "project \"Website Relaunch (ACME)\", activity \"Development\".");
     }
 
     @Test
@@ -164,13 +149,63 @@ class Spec002StatelessElicitationTest extends Spec002AcceptanceSupport {
     }
 
     @Test
-    @DisplayName("AC-57: Stateless – client without elicitation fails closed")
-    void ac57_clientWithoutElicitationFailsClosed() {
+    @DisplayName("AC-57: Stateless – client without elicitation fails closed when a prompt is needed")
+    void ac57_clientWithoutElicitationFailsClosedWhenAPromptIsNeeded() {
         JsonObject result = round(defaultArgs(), null, null, false);
 
-        assertError(toolResult(result), "The MCP client does not support elicitation, so the entry cannot be "
-                + "confirmed. Nothing was created.");
-        assertNoKimaiRequest();
+        assertError(toolResult(result), NO_ELICITATION);
+        assertNoNonGetRequest();
+    }
+
+    @Test
+    @DisplayName("AC-74: Stateless – fully inferred entry is written in the first round")
+    void ac74_fullyInferredEntryIsWrittenInTheFirstRound() {
+        JsonObject result = round(defaultArgsWithHints("relaunch", "development"), null, null);
+
+        assertNotEquals("input_required", result.getString("resultType"), "Result: " + result);
+        assertSinglePostWithDefaultBody();
+        assertSuccess(toolResult(result), "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
+                + "project \"Website Relaunch (ACME)\" (inferred from hint), "
+                + "activity \"Development\" (inferred from hint).");
+    }
+
+    @Test
+    @DisplayName("AC-75: Stateless – inferred project leads directly to the activity prompt")
+    void ac75_inferredProjectLeadsDirectlyToTheActivityPrompt() {
+        JsonObject result = round(defaultArgsWith("project", "relaunch"), null, null);
+
+        assertEquals("input_required", result.getString("resultType"), "Result: " + result);
+        JsonObject request = singleInputRequest(result, "activity");
+        assertEquals(ACTIVITY_MESSAGE, request.getJsonObject("params").getString("message"));
+        assertNoNonGetRequest();
+    }
+
+    @Test
+    @DisplayName("AC-76: Stateless – activity inferred after the project answer is written in that round")
+    void ac76_activityInferredAfterTheProjectAnswerIsWrittenInThatRound() {
+        kimaiReturnsActivities(12, "[{\"id\":7,\"name\":\"Development\"}]");
+
+        JsonObject first = round(defaultArgs(), null, null);
+        JsonObject second = round(defaultArgs(), first.getString("requestState"), answer("project", accept("project", "12")));
+
+        assertSuccess(toolResult(second), "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
+                + "project \"Website Relaunch (ACME)\", activity \"Development\" (only option).");
+        assertSinglePostWithDefaultBody();
+    }
+
+    @Test
+    @DisplayName("AC-77: Stateless – inferred project is reported after the activity answer")
+    void ac77_inferredProjectIsReportedAfterTheActivityAnswer() {
+        Map<String, Object> args = defaultArgsWith("project", "relaunch");
+
+        JsonObject first = round(args, null, null);
+        assertEquals("input_required", first.getString("resultType"), "First round: " + first);
+        JsonObject second = round(args, first.getString("requestState"), answer("activity", accept("activity", "7")));
+
+        assertEquals("Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
+                + "project \"Website Relaunch (ACME)\" (inferred from hint), activity \"Development\".",
+                toolResult(second).text());
+        assertSinglePostWithDefaultBody();
     }
 
     // ---------------------------------------------------------------- helpers
@@ -183,27 +218,22 @@ class Spec002StatelessElicitationTest extends Spec002AcceptanceSupport {
         return round(args, second.getString("requestState"), inputResponses);
     }
 
+    /** The only input request of an {@code input_required} result, which must be under the given key. */
+    private static JsonObject singleInputRequest(JsonObject result, String key) {
+        JsonObject inputRequests = result.getJsonObject("inputRequests");
+        assertNotNull(inputRequests, "inputRequests expected: " + result);
+        assertEquals(1, inputRequests.size(), "Exactly one input request expected: " + inputRequests);
+        JsonObject request = inputRequests.getJsonObject(key);
+        assertNotNull(request, "Input request under key '" + key + "' expected: " + inputRequests);
+        return request;
+    }
+
     private static JsonObject answer(String key, Answer answer) {
         return new JsonObject().put(key, answer.toResult());
     }
 
     private static JsonArray oneOfOf(JsonObject inputRequest, String property) {
-        JsonObject schema = inputRequest.getJsonObject("params").getJsonObject("requestedSchema");
-        assertTrue(schema.getJsonArray("required", new JsonArray()).contains(property),
-                "Property '" + property + "' must be required: " + schema);
-        return schema.getJsonObject("properties").getJsonObject(property).getJsonArray("oneOf");
-    }
-
-    private static ToolResult toolResult(JsonObject result) {
-        StringBuilder text = new StringBuilder();
-        JsonArray content = result.getJsonArray("content", new JsonArray());
-        for (int i = 0; i < content.size(); i++) {
-            JsonObject item = content.getJsonObject(i);
-            if ("text".equals(item.getString("type"))) {
-                text.append(item.getString("text"));
-            }
-        }
-        return new ToolResult(result.getBoolean("isError", false), text.toString());
+        return requiredOneOf(inputRequest.getJsonObject("params").getJsonObject("requestedSchema"), property);
     }
 
     private JsonObject round(Map<String, Object> args, String requestState, JsonObject inputResponses) {

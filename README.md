@@ -64,12 +64,15 @@ the name `kimai`):
 { "permissions": { "ask": ["mcp__kimai__create_timesheet_entry"] } }
 ```
 
+The server writes an entry directly when it can infer project and activity (from the
+names the assistant passes as hints, from this month's entries with the same description,
+or because there is only one option); the result states what was set and why. Only what
+can't be inferred is asked via MCP elicitation, so the client permission above is the way
+to confirm every write. Clients without elicitation support can only create entries whose
+project and activity are both inferred.
+
 The tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) are only hints
-that a client may ignore. The confirmation, however, is enforced by the server: before
-anything is written, the server asks the user via MCP elicitation to pick the project and
-then the activity; the second prompt shows the exact entry, and only an explicit accept
-leads to a write. Clients without elicitation support cannot
-create entries.
+that a client may ignore.
 
 Times are sent to Kimai without a time zone offset, so Kimai interprets them in the Kimai
 user's time zone. That time zone must match the time zone of the machine running this

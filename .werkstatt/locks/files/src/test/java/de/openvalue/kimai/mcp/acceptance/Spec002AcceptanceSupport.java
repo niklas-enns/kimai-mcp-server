@@ -47,8 +47,39 @@ abstract class Spec002AcceptanceSupport {
     static final ZoneId BERLIN = ZoneId.of("Europe/Berlin");
     static final long TIMEOUT_MILLIS = 20_000;
 
-    static final String DEFAULT_PROJECTS = "[{\"id\":12,\"name\":\"Website Relaunch\",\"parentTitle\":\"ACME\"}]";
-    static final String DEFAULT_ACTIVITIES = "[{\"id\":7,\"name\":\"Development\"}]";
+    static final String DEFAULT_PROJECTS = "[{\"id\":12,\"name\":\"Website Relaunch\",\"parentTitle\":\"ACME\"},"
+            + "{\"id\":20,\"name\":\"Accounting\",\"parentTitle\":\"Internal\"}]";
+    static final String DEFAULT_ACTIVITIES = "[{\"id\":7,\"name\":\"Development\"},{\"id\":8,\"name\":\"Meetings\"}]";
+
+    /** Month query of the defaults: 1st of November 00:00 up to now (2026-11-18 10:00). */
+    static final String MONTH_BEGIN = "2026-11-01T00:00:00";
+    static final String MONTH_END = "2026-11-18T10:00:00";
+
+    /** "History 12/7": two month timesheets with the default description on project 12, activity 7. */
+    static final String[] HISTORY_12_7 = {
+        "{\"id\":1,\"project\":12,\"activity\":7,\"description\":\"Fix login bug\","
+                + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}",
+        "{\"id\":2,\"project\":12,\"activity\":7,\"description\":\"Fix login bug\","
+                + "\"begin\":\"2026-11-12T09:00:00+0100\",\"end\":\"2026-11-12T10:00:00+0100\"}"
+    };
+
+    /** The POST body of the default call when the user accepts (AC-3). */
+    static final String DEFAULT_BODY = "{\"begin\":\"2026-11-03T09:00:00\",\"end\":\"2026-11-03T12:30:00\","
+            + "\"project\":12,\"activity\":7,\"description\":\"Fix login bug\"}";
+
+    /** Project prompt message of the default call (AC-1). */
+    static final String PROJECT_MESSAGE = "Which project should this entry be booked on?\nDate: 2026-11-03\n"
+            + "Time: 09:00-12:30 (3.5 h)\nDescription: Fix login bug";
+
+    /** Activity prompt message of the default call for project 12 (AC-2). */
+    static final String ACTIVITY_MESSAGE = "Create this Kimai timesheet entry?\nDate: 2026-11-03\n"
+            + "Time: 09:00-12:30 (3.5 h)\nProject: Website Relaunch (ACME)\nDescription: Fix login bug\n"
+            + "Pick the activity and accept to create it.";
+
+    static final String DECLINED = "Not created: the user declined the entry.";
+    static final String CANCELLED = "Not created: the confirmation was cancelled.";
+    static final String NO_ELICITATION = "The MCP client does not support elicitation, so the entry cannot be "
+            + "confirmed. Nothing was created.";
 
     @Spec002WireMockResource.Kimai
     WireMockServer kimai;
@@ -59,7 +90,7 @@ abstract class Spec002AcceptanceSupport {
     @TestHTTPResource
     URI testUri;
 
-    /** Elicitation requests ({@code elicitation/create}) the client received during the last call. */
+    /** Elicitation requests ({@code elicitation/create}) the client received during the test. */
     final List<JsonObject> elicitations = new ArrayList<>();
 
     private McpStreamableTestClient client;
@@ -103,10 +134,11 @@ abstract class Spec002AcceptanceSupport {
         elicitations.clear();
         // Default: now is Wednesday 2026-11-18 10:00 in Europe/Berlin.
         now(LocalDateTime.of(2026, 11, 18, 10, 0));
-        // Default: one visible project, one visible activity for project 12.
+        // Default: two visible projects, the same two visible activities for each of them.
         kimaiReturnsProjects(DEFAULT_PROJECTS);
-        kimaiReturnsActivities(DEFAULT_ACTIVITIES);
-        // Default: no timesheets, a single page.
+        kimaiReturnsActivities(12, DEFAULT_ACTIVITIES);
+        kimaiReturnsActivities(20, DEFAULT_ACTIVITIES);
+        // Default: no timesheets (overlap and month query), a single page.
         kimaiReturnsTimesheets();
         // Default: the POST is answered with 200 and the new id 4711.
         kimaiPostResponds(200, "{\"id\":4711,\"begin\":\"2026-11-03T09:00:00+0100\","
@@ -134,8 +166,11 @@ abstract class Spec002AcceptanceSupport {
         kimai.stubFor(get(urlPathEqualTo("/api/projects")).willReturn(json(200, jsonArray)));
     }
 
-    void kimaiReturnsActivities(String jsonArray) {
-        kimai.stubFor(get(urlPathEqualTo("/api/activities")).willReturn(json(200, jsonArray)));
+    /** Kimai returns the given activities for the query of the given project. */
+    void kimaiReturnsActivities(long projectId, String jsonArray) {
+        kimai.stubFor(get(urlPathEqualTo("/api/activities"))
+                .withQueryParam("project", equalTo(String.valueOf(projectId)))
+                .willReturn(json(200, jsonArray)));
     }
 
     /** Kimai returns the given timesheets as a single page for every timesheet query. */
@@ -158,6 +193,16 @@ abstract class Spec002AcceptanceSupport {
     /** Kimai returns the given timesheets for the overlap query of the default call (2026-11-03). */
     void kimaiReturnsForOverlapQuery(String... timesheets) {
         kimaiReturnsTimesheetsFor("2026-11-02T00:00:00", "2026-11-04T00:00:00", timesheets);
+    }
+
+    /** Kimai returns the given timesheets for the month query of the defaults. */
+    void kimaiReturnsForMonthQuery(String... timesheets) {
+        kimaiReturnsTimesheetsFor(MONTH_BEGIN, MONTH_END, timesheets);
+    }
+
+    /** "History 12/7". */
+    void history12_7() {
+        kimaiReturnsForMonthQuery(HISTORY_12_7);
     }
 
     void kimaiPostResponds(int status, String body) {
@@ -209,6 +254,11 @@ abstract class Spec002AcceptanceSupport {
         return new JsonObject(posts.get(0).getRequest().getBodyAsString());
     }
 
+    /** Kimai received exactly one POST /api/timesheets, and its body is the body of AC-3. */
+    void assertSinglePostWithDefaultBody() {
+        assertEquals(new JsonObject(DEFAULT_BODY), singlePostBody(), "POST body");
+    }
+
     void assertNoKimaiRequest() {
         assertTrue(kimai.getAllServeEvents().isEmpty(),
                 "Kimai must not receive a request, but got: " + kimai.getAllServeEvents());
@@ -235,7 +285,7 @@ abstract class Spec002AcceptanceSupport {
 
     // ---------------------------------------------------------------- tool arguments
 
-    /** The default call: 2026-11-03 09:00-12:30, "Fix login bug". */
+    /** The default call: 2026-11-03 09:00-12:30, "Fix login bug", no project or activity hint. */
     static Map<String, Object> defaultArgs() {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("date", "2026-11-03");
@@ -245,16 +295,24 @@ abstract class Spec002AcceptanceSupport {
         return args;
     }
 
-    /** The default call with the given argument replaced. */
+    /** The default call with the given argument replaced or added. */
     static Map<String, Object> defaultArgsWith(String key, Object value) {
         Map<String, Object> args = defaultArgs();
         args.put(key, value);
         return args;
     }
 
+    /** The default call with the given project and activity hints. */
+    static Map<String, Object> defaultArgsWithHints(String project, String activity) {
+        Map<String, Object> args = defaultArgs();
+        args.put("project", project);
+        args.put("activity", activity);
+        return args;
+    }
+
     // ---------------------------------------------------------------- elicitation requests
 
-    /** The params of the n-th (0-based) elicitation request of the last call. */
+    /** The params of the n-th (0-based) elicitation request of the test. */
     JsonObject elicitation(int index) {
         if (elicitations.size() <= index) {
             fail("Expected at least " + (index + 1) + " elicitation request(s) but got " + elicitations.size()
@@ -274,8 +332,12 @@ abstract class Spec002AcceptanceSupport {
 
     /** The {@code oneOf} entries of the given property in the n-th elicitation's requested schema. */
     JsonArray oneOf(int index, String property) {
-        JsonObject schema = elicitation(index).getJsonObject("requestedSchema");
-        assertTrue(schema != null, "Elicitation request has no requestedSchema: " + elicitation(index));
+        return requiredOneOf(elicitation(index).getJsonObject("requestedSchema"), property);
+    }
+
+    /** The {@code oneOf} entries of the given required property of a requested schema. */
+    static JsonArray requiredOneOf(JsonObject schema, String property) {
+        assertTrue(schema != null, "Elicitation request has no requestedSchema");
         JsonObject properties = schema.getJsonObject("properties");
         assertTrue(properties != null && properties.containsKey(property),
                 "Requested schema has no property '" + property + "': " + schema);
@@ -297,6 +359,20 @@ abstract class Spec002AcceptanceSupport {
 
     static JsonObject option(String constValue, String title) {
         return new JsonObject().put("const", constValue).put("title", title);
+    }
+
+    /** The project {@code oneOf} entries of AC-1. */
+    static JsonArray defaultProjectOptions() {
+        return new JsonArray()
+                .add(option("20", "Accounting (Internal)"))
+                .add(option("12", "Website Relaunch (ACME)"));
+    }
+
+    /** The activity {@code oneOf} entries of AC-2. */
+    static JsonArray defaultActivityOptions() {
+        return new JsonArray()
+                .add(option("7", "Development"))
+                .add(option("8", "Meetings"));
     }
 
     // ---------------------------------------------------------------- MCP calls
@@ -328,6 +404,11 @@ abstract class Spec002AcceptanceSupport {
         if (result == null) {
             fail("Expected a tool result but got: " + response);
         }
+        return toolResult(result);
+    }
+
+    /** Extracts isError and the text content of a {@code tools/call} result. */
+    static ToolResult toolResult(JsonObject result) {
         StringBuilder text = new StringBuilder();
         JsonArray content = result.getJsonArray("content", new JsonArray());
         for (int i = 0; i < content.size(); i++) {
