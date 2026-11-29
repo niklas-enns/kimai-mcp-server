@@ -1,19 +1,21 @@
 ---
 id: 002
-title: Create a finished timesheet entry with human confirmation
+title: Create a finished timesheet entry with inferred or picked project and activity
 status: approved
 depends-on: [001]
 ---
 
-# 002 – Create a finished timesheet entry with human confirmation
+# 002 – Create a finished timesheet entry with inferred or picked project and activity
 
 ## Goal
 
 After spec 001 has pointed out a gap, the AI assistant should be able to fill it: an MCP
-tool creates one finished timesheet entry in Kimai for the token owner. Because this is
-the first tool that writes, safety is the point: writes are confined to one small,
-structurally checked class, and nothing is written unless a human picks the project and
-activity and confirms the exact entry via MCP elicitation.
+tool creates one finished timesheet entry in Kimai for the token owner. Project and
+activity are inferred automatically where that's unambiguous – from names the AI passes
+as hints, from this month's entries with the same description, or because there is only
+one option – and written directly; the result tells the user what was set and why. Only
+what can't be inferred is asked via MCP elicitation. Writes stay confined to one small,
+structurally checked class.
 
 ## Terms
 
@@ -21,18 +23,28 @@ activity and confirms the exact entry via MCP elicitation.
 - **Local time**: wall-clock time in the time zone of the `java.time.Clock` bean (as in
   spec 001, rule 1). "Now", "today" and "current month" are taken from that bean too.
 - **Entry**: the timesheet to create, given by date, begin time, end time and an
-  optional description, plus the project and activity the user picks.
+  optional description, plus a project and an activity that are inferred or picked.
 - **Allowed period**: from the 1st of the current month 00:00 up to and including now
   (local time).
 - **Overlap**: an existing timesheet of the token owner overlaps the entry if it starts
   before the entry's end and ends after the entry's begin (half-open intervals; touching,
   e.g. existing end 12:00 = new begin 12:00, is no overlap). A running entry is treated
   as ending infinitely late.
+- **Hint**: the optional tool arguments `project` and `activity` – free-text names the AI
+  assistant took from the conversation. Missing, empty or blank-only hints are absent.
+- **Project title**: `<project name> (<customer name>)`, e.g. `Website Relaunch (ACME)`.
+- **Month timesheets**: the token owner's timesheets from the 1st of the current month
+  00:00 up to now (the same data that orders the project prompt, rule 4).
+- **History match**: a month timesheet whose description, trimmed and compared
+  case-insensitively, equals the entry's description. Timesheets without description
+  never match.
+- **Inferred**: set by the tool without asking the user (rules 4a–4d). **Picked**: chosen
+  by the user in a prompt.
 - **Write client**: the single production class `KimaiWriteClient`, the only code that
   sends non-GET requests to Kimai.
-- **Project prompt**: the first elicitation request; the user picks the project.
-- **Activity prompt**: the second elicitation request; it shows the entry, the user
-  picks the activity, and accepting it is the **confirmation**.
+- **Project prompt**: the elicitation request in which the user picks the project.
+- **Activity prompt**: the elicitation request in which the user picks the activity; it
+  shows the entry, and accepting it confirms the entry.
 - **Stateful / stateless protocol version**: MCP protocol versions before `2026-07-28`
   are stateful: the server may send requests (`elicitation/create`) to the client while
   a tool call is running. From `2026-07-28` on they are stateless: the server can't, and
@@ -52,15 +64,38 @@ activity and confirms the exact entry via MCP elicitation.
    `end` must be strictly after `begin`; entries crossing midnight are not possible.
 3. The whole entry must lie in the allowed period: `date` is in the current month and
    not after today, and if `date` is today, `end` is not after now (equal is allowed).
-4. Project and activity are not tool arguments. The user always picks them, even if
-   there is only one option:
+4. Project and activity are never passed as IDs. The tool first tries to infer each
+   (rules 4a–4d); only what can't be inferred is asked in a prompt. The prompts offer:
    - **Projects**: all visible projects Kimai returns for the token owner. Projects the
-     token owner has timesheets for in the current month (1st 00:00 up to now) come
-     first, the one with the latest such timesheet first; all others follow
-     alphabetically by name (case-insensitive), then by customer name.
-   - **Activities**: all visible activities Kimai returns for the picked project
-     (global and project-specific), alphabetically by name (case-insensitive).
+     token owner has month timesheets for come first, the one with the latest such
+     timesheet first; all others follow alphabetically by name (case-insensitive), then
+     by customer name.
+   - **Activities**: all visible activities Kimai returns for the project (inferred or
+     picked; global and project-specific), alphabetically by name (case-insensitive).
    - Whether the activity may be used with the project is left to Kimai (rule 13).
+4a. **Project inference**, first rule that yields exactly one visible project wins:
+   1. *Hint*: the visible project whose name or project title equals the `project` hint
+      (case-insensitive), if exactly one does; otherwise the visible project whose project
+      title contains the hint (case-insensitive), if exactly one does.
+   2. *Earlier entries*: if the description is present, there is at least one history
+      match, and all history matches have the same project, and that project is visible.
+   3. *Only option*: Kimai returns exactly one visible project.
+   A hint that matches no project or several projects is ignored; the next rule applies.
+4b. **Activity inference**, for the project that was inferred or picked; first rule that
+   yields exactly one visible activity of that project wins:
+   1. *Hint*: as in 4a.1 with the `activity` hint, compared with the activity name only.
+   2. *Earlier entries*: if the description is present, there is at least one history
+      match on this project, all history matches on this project have the same activity,
+      and that activity is among the project's visible activities. History matches on
+      other projects are ignored.
+   3. *Only option*: Kimai returns exactly one visible activity for the project.
+4c. If the project is not inferred, the user picks it in the project prompt. If the
+   activity is not inferred, the user picks it in the activity prompt. If both are
+   inferred, no prompt is shown. If the user picks the project and the activity is then
+   inferred, the entry is written right after the project pick, without an activity
+   prompt.
+4d. The success result reports for project and activity how they were set: `(inferred
+   from hint)`, `(inferred from earlier entries)`, `(only option)`, or nothing if picked.
 5. `description` is optional, without length limit. Missing, empty or blank-only
    descriptions are treated as absent and not sent to Kimai.
 6. The duration is the real elapsed time from begin to end in the Clock zone (so an entry
@@ -78,17 +113,19 @@ activity and confirms the exact entry via MCP elicitation.
 ### Order of steps and fail-closed behaviour
 
 8. The tool processes a call in this order and stops at the first failing step:
-   1. elicitation capability of the client,
-   2. configuration (`KIMAI_URL`, `KIMAI_API_TOKEN`),
-   3. argument validation (rules 2–6a),
-   4. overlap check (rule 10),
-   5. `GET` projects and the current month's timesheets (for the order, rule 4),
-   6. project prompt,
-   7. `GET` activities of the picked project,
-   8. activity prompt (confirmation),
-   9. one `POST` via the write client.
-9. If the client did not declare the elicitation capability, the tool returns an error
-   and sends no request to Kimai at all (fail closed).
+   1. configuration (`KIMAI_URL`, `KIMAI_API_TOKEN`),
+   2. argument validation (rules 2–6a),
+   3. overlap check (rule 10),
+   4. `GET` projects and the month timesheets,
+   5. project inference (rule 4a); if not inferred: elicitation capability (rule 9),
+      then project prompt,
+   6. `GET` activities of the project,
+   7. activity inference (rule 4b); if not inferred: elicitation capability (rule 9),
+      then activity prompt,
+   8. one `POST` via the write client.
+9. The elicitation capability of the client is only checked when a prompt is needed. If
+   the client did not declare it, the tool returns an error and writes nothing (fail
+   closed). Entries whose project and activity are both inferred are written without it.
 10. Overlap check: the tool reads all pages of the token owner's timesheets from the day
     before `date` 00:00 to the day after `date` 00:00. If at least one of them overlaps
     the entry, the tool returns an error naming the overlapping timesheet with the
@@ -96,7 +133,7 @@ activity and confirms the exact entry via MCP elicitation.
 11. Prompts: only `accept` with a value that was offered continues. `decline`, `cancel`,
     a timeout, any elicitation failure, or an accepted value that wasn't offered lead to
     no write request. If Kimai returns no visible project, or no visible activity for
-    the picked project, the tool returns an error and writes nothing.
+    the project, the tool returns an error and writes nothing.
 12. At most one `POST` is sent per tool call; there are no retries.
 13. If Kimai rejects the `POST` with HTTP 400, the error contains Kimai's validation
     messages (see *Errors*).
@@ -114,27 +151,31 @@ activity and confirms the exact entry via MCP elicitation.
     the key `project`, or the activity prompt under the key `activity`, each as
     `{"method":"elicitation/create","params":{…}}` with the same message and schema as in
     the stateful case – and a `requestState`.
-14c. Every round runs steps 1–5 of rule 8 again (capability, configuration, arguments,
-    overlap check, projects). A failing step ends the round with its error, as in the
-    stateful case; in particular nothing is written if an overlapping entry appeared in
-    the meantime.
+14c. Every round runs steps 1–4 of rule 8 again (configuration, arguments, overlap check,
+    projects and month timesheets). A failing step ends the round with its error, as in
+    the stateful case; in particular nothing is written if an overlapping entry appeared
+    in the meantime.
 14d. Rounds:
-    - **First round** (no `requestState`): the result is `input_required` with the
-      project prompt. The `requestState` binds the call's arguments (`date`, `begin`,
-      `end`, `description`).
-    - **Project answered** (`requestState` without picked project): the answer under
+    - **First round** (no `requestState`): steps 5–8 run as in the stateful case, except
+      that a needed prompt ends the round with `input_required`. If both project and
+      activity are inferred, the entry is written in this round. The `requestState`
+      binds the call's arguments (`date`, `begin`, `end`, `description`, `project`,
+      `activity`) and, for an activity prompt, the inferred project and how it was set.
+    - **Project answered** (`requestState` without project): the answer under
       `inputResponses.project` is evaluated as in rule 11. If a project is picked, the
-      tool runs step 7 and returns `input_required` with the activity prompt; the
-      `requestState` now also binds the picked project.
-    - **Activity answered** (`requestState` with picked project): the picked project must
-      still be among the offered projects; the tool runs step 7 again, evaluates
-      `inputResponses.activity` as in rule 11, and on acceptance runs step 9.
+      tool runs steps 6–7: if the activity is inferred, it writes in this round;
+      otherwise it returns `input_required` with the activity prompt, and the
+      `requestState` also binds the picked project.
+    - **Activity answered** (`requestState` with project): the bound project must still
+      be among the visible projects; the tool runs step 6 again, evaluates
+      `inputResponses.activity` as in rule 11, and on acceptance runs step 8. The success
+      result reports the project as it was set in the earlier round (rule 4d).
 14e. `requestState` is opaque to the client and not trusted by the server. If it is
-    malformed, does not match the call's arguments, names a project that isn't offered
+    malformed, does not match the call's arguments, names a project that isn't visible
     any more, or the answer the round expects is missing from `inputResponses`, the
     result is `Not created: the confirmation was cancelled.` and nothing is written.
 14f. Rule 12 applies per round: at most one `POST` per round, and only in the round
-    where the activity prompt is accepted.
+    where the last needed decision was made (or the first round if nothing was asked).
 
 ### Write boundary
 
@@ -160,8 +201,10 @@ activity and confirms the exact entry via MCP elicitation.
       ```json
       { "permissions": { "ask": ["mcp__kimai__create_timesheet_entry"] } }
       ```
-    - that tool annotations (`readOnlyHint` etc.) are only hints the client may ignore,
-      while the elicitation confirmation is enforced by the server;
+    - that the server writes entries directly when it can infer project and activity,
+      and asks via elicitation only otherwise – so the client permission above is the
+      way to confirm every write;
+    - that tool annotations (`readOnlyHint` etc.) are only hints the client may ignore;
     - that the Kimai user's time zone must match the adapter machine's (rule 7).
 
 ## Interface
@@ -194,11 +237,12 @@ WireMock; tools called via `McpAssured` over streamable HTTP). Additionally:
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `create_timesheet_entry` | `date` (string, required), `begin` (string, required), `end` (string, required), `description` (string, optional) | Text content (below) |
+| `create_timesheet_entry` | `date` (string, required), `begin` (string, required), `end` (string, required), `description` (string, optional), `project` (string, optional), `activity` (string, optional) | Text content (below) |
 
 Tool annotations: `readOnlyHint: false`, `destructiveHint: false`,
-`idempotentHint: false`. The tool description states that the user picks project and
-activity and confirms before anything is written.
+`idempotentHint: false`. The tool description states that `project` and `activity` are
+names (not IDs) to pass if known from the conversation, that the tool infers project and
+activity and writes directly when it can, and that it asks the user only otherwise.
 
 **Project prompt.** Message (lines separated by `\n`; description line shows `(none)` if
 absent):
@@ -211,8 +255,7 @@ Description: Fix login bug
 ```
 
 Requested schema: one required string property `project` with `oneOf` entries
-`{"const": "<project ID>", "title": "<project name> (<customer name>)"}` in the order of
-rule 4.
+`{"const": "<project ID>", "title": "<project title>"}` in the order of rule 4.
 
 **Activity prompt.** Message:
 
@@ -231,8 +274,13 @@ Requested schema: one required string property `activity` with `oneOf` entries
 **Success result** (`isError: false`):
 
 ```
-Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch", activity "Development".
+Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch (ACME)" (inferred from hint), activity "Development".
 ```
+
+Format: `Created timesheet <id> on <date> <begin>-<end> (<duration> h), project "<project
+title>"<marker>, activity "<activity name>"<marker>.` – `<marker>` is ` (inferred from
+hint)`, ` (inferred from earlier entries)`, ` (only option)`, or empty if picked
+(rule 4d).
 
 **Input required** (stateless protocol versions only, rule 14b):
 
@@ -252,14 +300,15 @@ Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relau
 ### Outgoing calls
 
 All with header `Authorization: Bearer {KIMAI_API_TOKEN}`. Timesheet responses are as in
-spec 001; each timesheet also has `id` and `project` (project ID).
+spec 001; each timesheet also has `id`, `project` (project ID), `activity` (activity ID)
+and `description` (string or `null`).
 
 | Call | Details |
 |---|---|
 | `GET {KIMAI_URL}/api/timesheets` (overlap) | Query `begin={date-1}T00:00:00`, `end={date+1}T00:00:00`, `page=N`; all pages via `X-Total-Pages`. |
-| `GET {KIMAI_URL}/api/timesheets` (order) | Query `begin={1st of month}T00:00:00`, `end={now as yyyy-MM-ddTHH:mm:ss}`, `page=N`; all pages via `X-Total-Pages`. |
+| `GET {KIMAI_URL}/api/timesheets` (month) | Query `begin={1st of month}T00:00:00`, `end={now as yyyy-MM-ddTHH:mm:ss}`, `page=N`; all pages via `X-Total-Pages`. Used for the project order (rule 4) and for history matches (rules 4a, 4b). |
 | `GET {KIMAI_URL}/api/projects` | Query `visible=1`. JSON array of projects with `id`, `name`, `parentTitle` (customer name). |
-| `GET {KIMAI_URL}/api/activities` | Query `project={picked project ID}`, `visible=1`. JSON array of activities with `id`, `name`. |
+| `GET {KIMAI_URL}/api/activities` | Query `project={inferred or picked project ID}`, `visible=1`. JSON array of activities with `id`, `name`. |
 | `POST {KIMAI_URL}/api/timesheets` | Header `Content-Type: application/json`; body `{"begin":"2026-11-03T09:00:00","end":"2026-11-03T12:30:00","project":12,"activity":7,"description":"Fix login bug"}` – no other fields; `description` omitted if absent. Any 2xx counts as success; the response JSON contains the new `id`. |
 
 ### Errors
@@ -268,7 +317,7 @@ Errors are returned with `isError: true` and exactly this text:
 
 | Situation | Message |
 |---|---|
-| Client without elicitation capability | `The MCP client does not support elicitation, so the entry cannot be confirmed. Nothing was created.` |
+| A prompt is needed and the client has no elicitation capability | `The MCP client does not support elicitation, so the entry cannot be confirmed. Nothing was created.` |
 | `KIMAI_URL` or `KIMAI_API_TOKEN` not set | `Kimai is not configured: KIMAI_URL and KIMAI_API_TOKEN must be set.` |
 | `date` not `YYYY-MM-DD` or not a real date | `Invalid date: expected YYYY-MM-DD.` |
 | `begin` or `end` not `HH:mm` | `Invalid time: begin and end must be HH:mm.` |
@@ -276,7 +325,7 @@ Errors are returned with `isError: true` and exactly this text:
 | `begin` or `end` skipped or repeated by a DST change | `Invalid time: <HH:mm> does not exist or is ambiguous on <date> because of a daylight saving time change.` |
 | Outside the allowed period | `Entries can only be created from the 1st of the current month up to now.` |
 | No visible project | `No visible project found in Kimai. Nothing was created.` |
-| No visible activity for the picked project | `No visible activity found in Kimai for project "<project name>". Nothing was created.` |
+| No visible activity for the project | `No visible activity found in Kimai for project "<project name>". Nothing was created.` |
 | Overlap | `Overlaps existing timesheet <id> (<yyyy-MM-dd HH:mm>-<HH:mm or yyyy-MM-dd HH:mm if on another day, or "running">). Nothing was created.` |
 | `POST` answered 400, body parseable | `Kimai rejected the timesheet (HTTP 400): <messages>` – `<messages>` are all entries of the `errors` arrays in Kimai's form-error body (`errors.children.<field>.errors` as `<field>: <message>`, top-level `errors.errors` as `<message>`), joined with `; ` |
 | `POST` answered 400, body not parseable or without messages | `Kimai rejected the timesheet (HTTP 400).` |
@@ -288,32 +337,37 @@ Errors are returned with `isError: true` and exactly this text:
 Unless stated otherwise: now is Wednesday 2026-11-18 10:00 in `Europe/Berlin`;
 `kimai.url` and `kimai.api-token` (`secret-token`) are set; the MCP client declares the
 elicitation capability; Kimai returns the projects
-`[{"id":12,"name":"Website Relaunch","parentTitle":"ACME"}]`, for project 12 the
-activities `[{"id":7,"name":"Development"}]`, no timesheets (`X-Total-Pages: 1`), and
-answers the `POST` with `200` and `{"id":4711, …}`. The call is `create_timesheet_entry`
-with `date=2026-11-03`, `begin=09:00`, `end=12:30`, `description="Fix login bug"` ("the
-default call"). "The user accepts" means: the project prompt is accepted with
-`{"project":"12"}` and the activity prompt with `{"activity":"7"}`. All times are local.
+`[{"id":12,"name":"Website Relaunch","parentTitle":"ACME"},{"id":20,"name":"Accounting","parentTitle":"Internal"}]`,
+for project 12 and for project 20 the activities
+`[{"id":7,"name":"Development"},{"id":8,"name":"Meetings"}]`, no timesheets
+(`X-Total-Pages: 1`) for both the overlap and the month query, and answers the `POST`
+with `200` and `{"id":4711, …}`. The call is `create_timesheet_entry` with
+`date=2026-11-03`, `begin=09:00`, `end=12:30`, `description="Fix login bug"` and no
+`project` or `activity` ("the default call"). "The user accepts" means: the project
+prompt is accepted with `{"project":"12"}` and the activity prompt with
+`{"activity":"7"}`. "History 12/7" means the month query returns
+`[{"id":1,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"},{"id":2,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`.
+All times are local.
 
 ### AC-1: Project prompt
 - **Given** the defaults
 - **When** the default call is made
-- **Then** the client receives an elicitation request whose message is exactly `Which project should this entry be booked on?\nDate: 2026-11-03\nTime: 09:00-12:30 (3.5 h)\nDescription: Fix login bug` and whose schema has the required property `project` with exactly the entry `{"const":"12","title":"Website Relaunch (ACME)"}`
+- **Then** the client receives an elicitation request whose message is exactly `Which project should this entry be booked on?\nDate: 2026-11-03\nTime: 09:00-12:30 (3.5 h)\nDescription: Fix login bug` and whose schema has the required property `project` with exactly the entries `{"const":"20","title":"Accounting (Internal)"}` and `{"const":"12","title":"Website Relaunch (ACME)"}` in this order
 
 ### AC-2: Activity prompt shows the entry
 - **Given** the defaults
 - **When** the default call is made and the project prompt is accepted with `{"project":"12"}`
-- **Then** Kimai receives `GET /api/activities` with `project=12` and `visible=1`, and the client receives a second elicitation request whose message is exactly `Create this Kimai timesheet entry?\nDate: 2026-11-03\nTime: 09:00-12:30 (3.5 h)\nProject: Website Relaunch (ACME)\nDescription: Fix login bug\nPick the activity and accept to create it.` and whose schema has the required property `activity` with exactly the entry `{"const":"7","title":"Development"}`
+- **Then** Kimai receives `GET /api/activities` with `project=12` and `visible=1`, and the client receives a second elicitation request whose message is exactly `Create this Kimai timesheet entry?\nDate: 2026-11-03\nTime: 09:00-12:30 (3.5 h)\nProject: Website Relaunch (ACME)\nDescription: Fix login bug\nPick the activity and accept to create it.` and whose schema has the required property `activity` with exactly the entries `{"const":"7","title":"Development"}` and `{"const":"8","title":"Meetings"}` in this order
 
 ### AC-3: Accepted entry is written with exactly the expected body
 - **Given** the defaults
 - **When** the default call is made and the user accepts
 - **Then** Kimai receives exactly one `POST /api/timesheets` with header `Authorization: Bearer secret-token` and JSON body `{"begin":"2026-11-03T09:00:00","end":"2026-11-03T12:30:00","project":12,"activity":7,"description":"Fix login bug"}`, and no `PUT`, `PATCH` or `DELETE`
 
-### AC-4: Success result
+### AC-4: Success result with picked values
 - **Given** the defaults
 - **When** the default call is made and the user accepts
-- **Then** the result has `isError: false` and the text `Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch", activity "Development".`
+- **Then** the result has `isError: false` and the text `Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch (ACME)", activity "Development".`
 
 ### AC-5: Decline at the project prompt writes nothing
 - **Given** the defaults
@@ -336,7 +390,7 @@ default call"). "The user accepts" means: the project prompt is accepted with
 - **Then** Kimai receives no non-GET request, and the result has `isError: false` and the text `Not created: the confirmation was cancelled.`
 
 ### AC-9: Recently used projects come first
-- **Given** Kimai returns the projects `[{"id":12,"name":"Website Relaunch","parentTitle":"ACME"},{"id":20,"name":"Accounting","parentTitle":"Internal"},{"id":30,"name":"Zoo App","parentTitle":"Beta"},{"id":40,"name":"Backoffice","parentTitle":"Internal"}]`, and for the query `begin=2026-11-01T00:00:00`, `end=2026-11-18T10:00:00` the timesheets `[{"id":1,"project":30,"begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"},{"id":2,"project":20,"begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`
+- **Given** Kimai returns the projects `[{"id":12,"name":"Website Relaunch","parentTitle":"ACME"},{"id":20,"name":"Accounting","parentTitle":"Internal"},{"id":30,"name":"Zoo App","parentTitle":"Beta"},{"id":40,"name":"Backoffice","parentTitle":"Internal"}]`, and for the month query (`begin=2026-11-01T00:00:00`, `end=2026-11-18T10:00:00`) the timesheets `[{"id":1,"project":30,"activity":7,"description":null,"begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"},{"id":2,"project":20,"activity":7,"description":null,"begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`
 - **When** the default call is made
 - **Then** the `oneOf` entries of the project prompt have the `const` values `20`, `30`, `40`, `12` in this order
 
@@ -360,10 +414,10 @@ default call"). "The user accepts" means: the project prompt is accepted with
 - **When** the default call is made and the project prompt is accepted with `{"project":"12"}`
 - **Then** the result has `isError: true` with `No visible activity found in Kimai for project "Website Relaunch". Nothing was created.` and Kimai receives no non-GET request
 
-### AC-14: Client without elicitation fails closed
+### AC-14: Client without elicitation fails closed when a prompt is needed
 - **Given** the MCP client does not declare the elicitation capability
 - **When** the default call is made
-- **Then** the result has `isError: true` with the text `The MCP client does not support elicitation, so the entry cannot be confirmed. Nothing was created.`, and Kimai receives no request at all
+- **Then** the result has `isError: true` with the text `The MCP client does not support elicitation, so the entry cannot be confirmed. Nothing was created.`, and Kimai receives no non-GET request
 
 ### AC-15: Missing description
 - **Given** the defaults
@@ -383,7 +437,7 @@ default call"). "The user accepts" means: the project prompt is accepted with
 ### AC-18: Whole hours shown with one decimal
 - **Given** the defaults
 - **When** the call is made with `begin=09:00`, `end=12:00` and the user accepts
-- **Then** the result text is `Created timesheet 4711 on 2026-11-03 09:00-12:00 (3.0 h), project "Website Relaunch", activity "Development".`
+- **Then** the result text is `Created timesheet 4711 on 2026-11-03 09:00-12:00 (3.0 h), project "Website Relaunch (ACME)", activity "Development".`
 
 ### AC-19: End not after begin
 - **Given** the defaults
@@ -487,7 +541,7 @@ default call"). "The user accepts" means: the project prompt is accepted with
 
 ### AC-39: Tool annotations and arguments
 - **When** the client lists the tools
-- **Then** `create_timesheet_entry` has the annotations `readOnlyHint: false`, `destructiveHint: false` and `idempotentHint: false`, and exactly the arguments `date`, `begin`, `end` and `description`
+- **Then** `create_timesheet_entry` has the annotations `readOnlyHint: false`, `destructiveHint: false` and `idempotentHint: false`, and exactly the arguments `date`, `begin`, `end`, `description`, `project` and `activity`
 
 ### AC-40: Read-only tool only reads
 - **Given** the setup of spec 001's AC-2 (timesheets on 2026-11-03)
@@ -532,12 +586,12 @@ default call"). "The user accepts" means: the project prompt is accepted with
 ### AC-48: Stateless – first round asks for the project
 - **Given** the defaults, stateless
 - **When** the default call is made
-- **Then** the client receives no `elicitation/create` request; the result has `resultType: "input_required"`, a non-empty `requestState`, and exactly one input request under the key `project` with `method: "elicitation/create"`, the message of AC-1 and the `oneOf` entry `{"const":"12","title":"Website Relaunch (ACME)"}`; Kimai receives no non-GET request
+- **Then** the client receives no `elicitation/create` request; the result has `resultType: "input_required"`, a non-empty `requestState`, and exactly one input request under the key `project` with `method: "elicitation/create"`, the message of AC-1 and the `oneOf` entries of AC-1; Kimai receives no non-GET request
 
 ### AC-49: Stateless – project answer leads to the activity prompt
 - **Given** the defaults, stateless
 - **When** the default call is made and retried with `inputResponses.project` = accept `{"project":"12"}`
-- **Then** the result has `resultType: "input_required"` and exactly one input request under the key `activity` with the message of AC-2 and the `oneOf` entry `{"const":"7","title":"Development"}`; Kimai receives no non-GET request
+- **Then** the result has `resultType: "input_required"` and exactly one input request under the key `activity` with the message of AC-2 and the `oneOf` entries of AC-2; Kimai receives no non-GET request
 
 ### AC-50: Stateless – accepted entry is written
 - **Given** the defaults, stateless
@@ -574,21 +628,124 @@ default call"). "The user accepts" means: the project prompt is accepted with
 - **When** the project prompt is accepted with `{"project":"12"}`, then Kimai starts returning for the overlap query the timesheet of AC-28, and the activity prompt is accepted with `{"activity":"7"}`
 - **Then** the result has `isError: true` with the overlap error of AC-28, and Kimai receives no non-GET request
 
-### AC-57: Stateless – client without elicitation fails closed
+### AC-57: Stateless – client without elicitation fails closed when a prompt is needed
 - **Given** stateless, and the client does not declare the elicitation capability
 - **When** the default call is made
-- **Then** the result has `isError: true` with the text of AC-14, and Kimai receives no request at all
+- **Then** the result has `isError: true` with the text of AC-14, and Kimai receives no non-GET request
+
+### AC-58: Project inferred from a hint skips the project prompt
+- **Given** the defaults
+- **When** the default call is made with `project="relaunch"`
+- **Then** the first elicitation request the client receives is the activity prompt with the message of AC-2
+
+### AC-59: Inferred project and picked activity are reported
+- **Given** the defaults
+- **When** the default call is made with `project="relaunch"` and the activity prompt is accepted with `{"activity":"7"}`
+- **Then** Kimai receives one `POST` with the body of AC-3, and the result text is `Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch (ACME)" (inferred from hint), activity "Development".`
+
+### AC-60: Both inferred from hints are written without a prompt
+- **Given** the defaults
+- **When** the default call is made with `project="Website Relaunch"` and `activity="development"`
+- **Then** no elicitation request is sent, Kimai receives one `POST` with the body of AC-3, and the result text is `Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch (ACME)" (inferred from hint), activity "Development" (inferred from hint).`
+
+### AC-61: Project hint matching the customer
+- **Given** the defaults
+- **When** the default call is made with `project="acme"` and `activity="development"`
+- **Then** no elicitation request is sent and Kimai receives one `POST` with `"project":12`
+
+### AC-62: Exact name match wins over substring matches
+- **Given** Kimai returns for project 12 the activities `[{"id":7,"name":"Development"},{"id":9,"name":"Development Support"}]`
+- **When** the default call is made with `project="relaunch"` and `activity="Development"`
+- **Then** no elicitation request is sent and Kimai receives one `POST` with `"activity":7`
+
+### AC-63: Ambiguous project hint leads to the project prompt
+- **Given** Kimai returns the projects of AC-10
+- **When** the default call is made with `project="website"`
+- **Then** the client receives the project prompt with the `oneOf` entries of AC-10
+
+### AC-64: Project and activity inferred from earlier entries
+- **Given** history 12/7
+- **When** the default call is made
+- **Then** no elicitation request is sent, Kimai receives one `POST` with the body of AC-3, and the result text is `Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch (ACME)" (inferred from earlier entries), activity "Development" (inferred from earlier entries).`
+
+### AC-65: History matching ignores case and surrounding blanks
+- **Given** history 12/7
+- **When** the default call is made with `description=" FIX LOGIN BUG "`
+- **Then** no elicitation request is sent and Kimai receives one `POST /api/timesheets`
+
+### AC-66: Disagreeing history infers only the project
+- **Given** the month query returns `[{"id":1,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"},{"id":2,"project":12,"activity":8,"description":"Fix login bug","begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`
+- **When** the default call is made
+- **Then** the first elicitation request the client receives is the activity prompt with the message of AC-2
+
+### AC-67: Unmatched hint falls back to earlier entries
+- **Given** history 12/7
+- **When** the default call is made with `project="Foo"`
+- **Then** no elicitation request is sent, and the result text contains `project "Website Relaunch (ACME)" (inferred from earlier entries)`
+
+### AC-68: Hint wins over earlier entries, and history of other projects is ignored
+- **Given** history 12/7
+- **When** the default call is made with `project="accounting"`
+- **Then** the first elicitation request the client receives is the activity prompt, whose message contains the line `Project: Accounting (Internal)`
+
+### AC-69: History pointing to an invisible project is not used
+- **Given** the month query returns `[{"id":1,"project":99,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"}]`
+- **When** the default call is made
+- **Then** the client receives the project prompt with the `oneOf` entries of AC-1
+
+### AC-70: No history inference without description
+- **Given** the month query returns `[{"id":1,"project":12,"activity":7,"description":null,"begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"}]`
+- **When** the default call is made with `description` omitted
+- **Then** the client receives the project prompt
+
+### AC-71: Single visible project is inferred
+- **Given** Kimai returns the projects `[{"id":12,"name":"Website Relaunch","parentTitle":"ACME"}]`
+- **When** the default call is made
+- **Then** the first elicitation request the client receives is the activity prompt with the message of AC-2
+
+### AC-72: Single visible activity after a picked project is written directly
+- **Given** Kimai returns for project 12 the activities `[{"id":7,"name":"Development"}]`
+- **When** the default call is made and the project prompt is accepted with `{"project":"12"}`
+- **Then** no second elicitation request is sent, Kimai receives one `POST` with the body of AC-3, and the result text is `Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch (ACME)", activity "Development" (only option).`
+
+### AC-73: Fully inferred entry needs no elicitation capability
+- **Given** the MCP client does not declare the elicitation capability
+- **When** the default call is made with `project="relaunch"` and `activity="development"`
+- **Then** Kimai receives one `POST` with the body of AC-3, and the result has `isError: false`
+
+### AC-74: Stateless – fully inferred entry is written in the first round
+- **Given** the defaults, stateless
+- **When** the default call is made with `project="relaunch"` and `activity="development"`
+- **Then** the result is not `input_required`, Kimai receives one `POST` with the body of AC-3, and the result text is the one of AC-60
+
+### AC-75: Stateless – inferred project leads directly to the activity prompt
+- **Given** the defaults, stateless
+- **When** the default call is made with `project="relaunch"`
+- **Then** the first round's result has `resultType: "input_required"` and exactly one input request under the key `activity` with the message of AC-2; Kimai receives no non-GET request
+
+### AC-76: Stateless – activity inferred after the project answer is written in that round
+- **Given** stateless, and Kimai returns for project 12 the activities `[{"id":7,"name":"Development"}]`
+- **When** the default call is made and retried with `inputResponses.project` = accept `{"project":"12"}`
+- **Then** that round's result is the success text of AC-72, and Kimai receives exactly one `POST` with the body of AC-3
+
+### AC-77: Stateless – inferred project is reported after the activity answer
+- **Given** the defaults, stateless
+- **When** the default call is made with `project="relaunch"` and retried with `inputResponses.activity` = accept `{"activity":"7"}`
+- **Then** the result text is the one of AC-59, and Kimai receives exactly one `POST` with the body of AC-3
 
 ## Out of scope
 
 - Updating, deleting, restarting or stopping timesheets; starting timers.
 - Creating several entries per call, or entries for other users.
 - Entries crossing midnight; entries before the current month or in the future.
-- Passing project or activity as tool arguments, searching them by name, or a separate
-  tool that lists them.
+- Passing project or activity as IDs; fuzzy or typo-tolerant matching of hints; a
+  separate tool that lists projects or activities.
+- Inferring from timesheets before the current month, from similar (not equal)
+  descriptions, or by majority when earlier entries disagree.
+- A confirmation prompt for entries whose project and activity are both inferred.
 - Hidden (invisible) projects and activities.
 - Tags, rates, billable flags, fixed rates, `exported` or any other timesheet field.
-- Confirmation channels other than MCP elicitation; bypassing confirmation via config.
+- Confirmation channels other than MCP elicitation; bypassing prompts via config.
 - Converting between the adapter's time zone and a differing Kimai user time zone.
 
 ## Open questions
@@ -600,7 +757,7 @@ default call"). "The user accepts" means: the project prompt is accepted with
   `activityId`; the user picks both from lists in two prompts, and accepting the activity
   prompt is the confirmation. No name matching: the user always picks, even from a single
   option. Projects the user booked on this month come first; hidden projects and
-  activities are not offered.
+  activities are not offered. *(Partly superseded by the next-but-one entry.)*
 - **2026-11-29 – Prompts also work with stateless protocol versions (MRTR).** Manual
   testing with Claude Code showed that it negotiates protocol version `2026-07-28`, where
   the server can't send `elicitation/create` during a call; every call ended as
@@ -608,3 +765,12 @@ default call"). "The user accepts" means: the project prompt is accepted with
   asks via `input_required` results (rules 14b–14f); stateful versions keep the
   server-initiated prompts. Elicitation failures are logged (rule 14a) so such a case is
   visible. Approved as an exception by the project owner in the agent session.
+- **2026-11-29 – Project and activity are inferred first and written directly.** Picking
+  project and activity in two prompts for every entry was too cumbersome. The tool now
+  takes optional name hints (`project`, `activity`) and infers each value from the hint
+  (exact name first, then unique substring), from this month's entries with the same
+  description (only if they all agree), or because it's the only option. Inferred values
+  are written without confirmation and reported with their reason in the result; only
+  what can't be inferred is asked as before. The elicitation capability is therefore only
+  required when a prompt is needed. The default test setup now has two projects and two
+  activities so the existing prompt criteria still exercise the prompts.
