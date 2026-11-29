@@ -1,7 +1,7 @@
 ---
 id: 002
 title: Create a finished timesheet entry with human confirmation
-status: accepted
+status: approved
 depends-on: [001]
 ---
 
