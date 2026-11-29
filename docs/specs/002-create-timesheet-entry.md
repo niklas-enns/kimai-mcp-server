@@ -33,6 +33,13 @@ activity and confirms the exact entry via MCP elicitation.
 - **Project prompt**: the first elicitation request; the user picks the project.
 - **Activity prompt**: the second elicitation request; it shows the entry, the user
   picks the activity, and accepting it is the **confirmation**.
+- **Stateful / stateless protocol version**: MCP protocol versions before `2026-07-28`
+  are stateful: the server may send requests (`elicitation/create`) to the client while
+  a tool call is running. From `2026-07-28` on they are stateless: the server can't, and
+  asks for input with Multi Round-Trip Requests (MRTR) instead (rules 14b–14f).
+- **Round**: with a stateless protocol version, one `tools/call` request of the client.
+  The first round has no `inputResponses`; each later round is the client's retry of the
+  same call with the user's answers in `inputResponses` and the echoed `requestState`.
 
 ## Rules
 
@@ -95,6 +102,39 @@ activity and confirms the exact entry via MCP elicitation.
     messages (see *Errors*).
 14. The API token is never part of tool output, elicitation messages, error messages
     or logs.
+14a. If an elicitation fails with an exception (rule 11), the tool logs a warning with
+    the exception's class and message to stderr before returning the cancelled result.
+
+### Prompts with a stateless protocol version (MRTR)
+
+14b. With a stateful protocol version the tool sends the prompts as `elicitation/create`
+    requests during the call. With a stateless one it sends no request to the client;
+    instead it ends a round with an `input_required` result (`resultType:
+    "input_required"`) that carries exactly one input request – the project prompt under
+    the key `project`, or the activity prompt under the key `activity`, each as
+    `{"method":"elicitation/create","params":{…}}` with the same message and schema as in
+    the stateful case – and a `requestState`.
+14c. Every round runs steps 1–5 of rule 8 again (capability, configuration, arguments,
+    overlap check, projects). A failing step ends the round with its error, as in the
+    stateful case; in particular nothing is written if an overlapping entry appeared in
+    the meantime.
+14d. Rounds:
+    - **First round** (no `requestState`): the result is `input_required` with the
+      project prompt. The `requestState` binds the call's arguments (`date`, `begin`,
+      `end`, `description`).
+    - **Project answered** (`requestState` without picked project): the answer under
+      `inputResponses.project` is evaluated as in rule 11. If a project is picked, the
+      tool runs step 7 and returns `input_required` with the activity prompt; the
+      `requestState` now also binds the picked project.
+    - **Activity answered** (`requestState` with picked project): the picked project must
+      still be among the offered projects; the tool runs step 7 again, evaluates
+      `inputResponses.activity` as in rule 11, and on acceptance runs step 9.
+14e. `requestState` is opaque to the client and not trusted by the server. If it is
+    malformed, does not match the call's arguments, names a project that isn't offered
+    any more, or the answer the round expects is missing from `inputResponses`, the
+    result is `Not created: the confirmation was cancelled.` and nothing is written.
+14f. Rule 12 applies per round: at most one `POST` per round, and only in the round
+    where the activity prompt is accepted.
 
 ### Write boundary
 
@@ -140,7 +180,13 @@ WireMock; tools called via `McpAssured` over streamable HTTP). Additionally:
   declares the elicitation capability, wait for the server's `elicitation/create`
   requests with `waitForRequests`, and answer each with `sendAndForget`: `accept` with
   content (e.g. `{"project":"12"}`), `decline` or `cancel`. Tests for rule 9 use a
-  client without the capability.
+  client without the capability. Unless an AC says otherwise, the client uses the
+  latest stateful protocol version.
+- **Stateless elicitation (MRTR)**: ACs marked *stateless* use an `McpAssured` client with
+  protocol version `2026-07-28` that sends the client capabilities in each request's
+  `_meta`. On an `input_required` result the test retries the same `tools/call` with
+  `inputResponses` (`{"<key>": {"action": …, "content": …}}`) and the `requestState`
+  echoed unchanged unless the AC says otherwise.
 - **Architecture**: ArchUnit tests import the production classes
   (`de.openvalue.kimai.mcp..`, without test classes).
 
@@ -186,6 +232,14 @@ Requested schema: one required string property `activity` with `oneOf` entries
 
 ```
 Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), project "Website Relaunch", activity "Development".
+```
+
+**Input required** (stateless protocol versions only, rule 14b):
+
+```json
+{"resultType":"input_required",
+ "inputRequests":{"project":{"method":"elicitation/create","params":{"mode":"form","message":"…","requestedSchema":{…}}}},
+ "requestState":"<opaque>"}
 ```
 
 **Not created** (`isError: false`, nothing written), for either prompt:
@@ -475,6 +529,56 @@ default call"). "The user accepts" means: the project prompt is accepted with
 - **When** the call is made with `date=2026-10-25`, `begin=01:00`, `end=04:00`
 - **Then** the project prompt's message contains the line `Time: 01:00-04:00 (4.0 h)`
 
+### AC-48: Stateless – first round asks for the project
+- **Given** the defaults, stateless
+- **When** the default call is made
+- **Then** the client receives no `elicitation/create` request; the result has `resultType: "input_required"`, a non-empty `requestState`, and exactly one input request under the key `project` with `method: "elicitation/create"`, the message of AC-1 and the `oneOf` entry `{"const":"12","title":"Website Relaunch (ACME)"}`; Kimai receives no non-GET request
+
+### AC-49: Stateless – project answer leads to the activity prompt
+- **Given** the defaults, stateless
+- **When** the default call is made and retried with `inputResponses.project` = accept `{"project":"12"}`
+- **Then** the result has `resultType: "input_required"` and exactly one input request under the key `activity` with the message of AC-2 and the `oneOf` entry `{"const":"7","title":"Development"}`; Kimai receives no non-GET request
+
+### AC-50: Stateless – accepted entry is written
+- **Given** the defaults, stateless
+- **When** the default call is made and the user accepts both prompts over the rounds
+- **Then** Kimai receives exactly one `POST /api/timesheets` with the body of AC-3, and the last round's result is the success result of AC-4
+
+### AC-51: Stateless – decline at the project prompt writes nothing
+- **Given** the defaults, stateless
+- **When** the default call is made and retried with `inputResponses.project` = decline
+- **Then** the result has `isError: false` and the text `Not created: the user declined the entry.`, and Kimai receives no non-GET request
+
+### AC-52: Stateless – cancel at the activity prompt writes nothing
+- **Given** the defaults, stateless
+- **When** the project prompt is accepted with `{"project":"12"}` and the activity prompt is cancelled
+- **Then** the result has `isError: false` and the text `Not created: the confirmation was cancelled.`, and Kimai receives no non-GET request
+
+### AC-53: Stateless – changed arguments invalidate the request state
+- **Given** the defaults, stateless
+- **When** the project prompt is accepted with `{"project":"12"}`, and the activity answer accept `{"activity":"7"}` is sent with the echoed `requestState` but with `end=12:00`
+- **Then** the result has `isError: false` and the text `Not created: the confirmation was cancelled.`, and Kimai receives no non-GET request
+
+### AC-54: Stateless – tampered request state writes nothing
+- **Given** the defaults, stateless
+- **When** the default call is retried with `requestState` = `forged` and `inputResponses.activity` = accept `{"activity":"7"}`
+- **Then** the result has `isError: false` and the text `Not created: the confirmation was cancelled.`, and Kimai receives no non-GET request
+
+### AC-55: Stateless – missing answer writes nothing
+- **Given** the defaults, stateless
+- **When** the project prompt is accepted with `{"project":"12"}`, and the next round echoes the `requestState` with empty `inputResponses`
+- **Then** the result has `isError: false` and the text `Not created: the confirmation was cancelled.`, and Kimai receives no non-GET request
+
+### AC-56: Stateless – overlap appearing between rounds writes nothing
+- **Given** the defaults, stateless
+- **When** the project prompt is accepted with `{"project":"12"}`, then Kimai starts returning for the overlap query the timesheet of AC-28, and the activity prompt is accepted with `{"activity":"7"}`
+- **Then** the result has `isError: true` with the overlap error of AC-28, and Kimai receives no non-GET request
+
+### AC-57: Stateless – client without elicitation fails closed
+- **Given** stateless, and the client does not declare the elicitation capability
+- **When** the default call is made
+- **Then** the result has `isError: true` with the text of AC-14, and Kimai receives no request at all
+
 ## Out of scope
 
 - Updating, deleting, restarting or stopping timesheets; starting timers.
@@ -497,3 +601,10 @@ default call"). "The user accepts" means: the project prompt is accepted with
   prompt is the confirmation. No name matching: the user always picks, even from a single
   option. Projects the user booked on this month come first; hidden projects and
   activities are not offered.
+- **2026-11-29 – Prompts also work with stateless protocol versions (MRTR).** Manual
+  testing with Claude Code showed that it negotiates protocol version `2026-07-28`, where
+  the server can't send `elicitation/create` during a call; every call ended as
+  "cancelled" without the user seeing a prompt. With stateless versions the tool now
+  asks via `input_required` results (rules 14b–14f); stateful versions keep the
+  server-initiated prompts. Elicitation failures are logged (rule 14a) so such a case is
+  visible. Approved as an exception by the project owner in the agent session.

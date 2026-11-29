@@ -23,13 +23,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 /**
  * Spec 002: creates one finished timesheet entry. The user picks the project and the activity
  * via MCP elicitation; accepting the activity prompt is the confirmation. Fails closed: without
  * an explicit {@code accept} of an offered value, nothing is written.
+ *
+ * <p>With a stateful protocol version the prompts are sent as {@code elicitation/create}
+ * requests during the call. With a stateless one (MRTR) each prompt ends a round with an
+ * {@code input_required} result, and the client retries the call with the answer and the
+ * echoed {@link PromptState}.
  */
 public class CreateTimesheetEntryTool {
+
+    private static final Logger LOG = Logger.getLogger(CreateTimesheetEntryTool.class);
 
     static final String NO_ELICITATION = "The MCP client does not support elicitation, so the entry cannot be "
             + "confirmed. Nothing was created.";
@@ -37,6 +45,9 @@ public class CreateTimesheetEntryTool {
     static final String NO_PROJECT = "No visible project found in Kimai. Nothing was created.";
     static final String DECLINED = "Not created: the user declined the entry.";
     static final String CANCELLED = "Not created: the confirmation was cancelled.";
+
+    static final String PROJECT = "project";
+    static final String ACTIVITY = "activity";
 
     @Inject
     Clock clock;
@@ -55,6 +66,26 @@ public class CreateTimesheetEntryTool {
 
     /** The user's answer to one prompt: the picked value, or why nothing was picked. */
     private record Pick(String value, String notCreated) {
+    }
+
+    /** What both prompts show, and the projects on offer (ID to project, in display order). */
+    private record Context(String url, String token, TimesheetEntry entry, Optional<String> description,
+            String header, String descriptionLine, Map<String, Project> projects) {
+
+        String projectMessage() {
+            return "Which project should this entry be booked on?" + header + descriptionLine;
+        }
+
+        String activityMessage(Project project) {
+            return "Create this Kimai timesheet entry?" + header + "\nProject: " + title(project) + descriptionLine
+                    + "\nPick the activity and accept to create it.";
+        }
+
+        Map<String, String> projectTitles() {
+            Map<String, String> titles = new LinkedHashMap<>();
+            projects.forEach((id, project) -> titles.put(id, title(project)));
+            return titles;
+        }
     }
 
     @Tool(name = "create_timesheet_entry",
@@ -88,7 +119,6 @@ public class CreateTimesheetEntryTool {
         }
         TimesheetEntry entry = validation.entry();
         Optional<String> text = description == null ? Optional.empty() : description.filter(d -> !d.isBlank());
-        String descriptionLine = "\nDescription: " + text.orElse("(none)");
 
         try {
             // 4. Overlap check over the surrounding days.
@@ -112,81 +142,186 @@ public class CreateTimesheetEntryTool {
             for (Project project : PickLists.orderProjects(projects, thisMonth)) {
                 projectOptions.put(String.valueOf(project.id()), project);
             }
+            Context context = new Context(url, token, entry, text,
+                    "\nDate: " + entry.date() + "\nTime: " + entry.timeRange(),
+                    "\nDescription: " + text.orElse("(none)"), projectOptions);
 
-            // 6. Project prompt.
-            String header = "\nDate: " + entry.date() + "\nTime: " + entry.timeRange();
-            Map<String, String> projectTitles = new LinkedHashMap<>();
-            projectOptions.forEach((id, project) -> projectTitles.put(id, title(project)));
-            Pick projectPick = ask(elicitation, "Which project should this entry be booked on?" + header
-                    + descriptionLine, "project", projectTitles);
-            if (projectPick.notCreated() != null) {
-                return ToolResponse.success(projectPick.notCreated());
+            if (elicitation.isServerInitiatedRequestSupported()) {
+                return promptDuringCall(elicitation, context);
             }
-            Project project = projectOptions.get(projectPick.value());
-
-            // 7. Visible activities of the picked project.
-            List<Activity> activities = PickLists.orderActivities(
-                    kimaiClient.fetchVisibleActivities(url, token, project.id()));
-            if (activities.isEmpty()) {
-                return ToolResponse.error("No visible activity found in Kimai for project \"" + project.name()
-                        + "\". Nothing was created.");
-            }
-            Map<String, Activity> activityOptions = new LinkedHashMap<>();
-            Map<String, String> activityTitles = new LinkedHashMap<>();
-            for (Activity activity : activities) {
-                activityOptions.put(String.valueOf(activity.id()), activity);
-                activityTitles.put(String.valueOf(activity.id()), activity.name());
-            }
-
-            // 8. Activity prompt; accepting it is the confirmation.
-            Pick activityPick = ask(elicitation, "Create this Kimai timesheet entry?" + header
-                    + "\nProject: " + title(project) + descriptionLine
-                    + "\nPick the activity and accept to create it.", "activity", activityTitles);
-            if (activityPick.notCreated() != null) {
-                return ToolResponse.success(activityPick.notCreated());
-            }
-            Activity activity = activityOptions.get(activityPick.value());
-
-            // 9. The single write.
-            long id = kimaiWriteClient.createTimesheet(entry.beginLocal(), entry.endLocal(), project.id(),
-                    activity.id(), text);
-            return ToolResponse.success("Created timesheet " + id + " on " + entry.date() + " " + entry.timeRange()
-                    + ", project \"" + project.name() + "\", activity \"" + activity.name() + "\".");
+            return promptOverRounds(elicitation, context, PromptState.of(date, begin, end, text));
         } catch (KimaiException e) {
             return ToolResponse.error(e.getMessage());
         }
+    }
+
+    /** Steps 6–9 with a stateful protocol version: both prompts are sent during this call. */
+    private ToolResponse promptDuringCall(Elicitation elicitation, Context context) throws KimaiException {
+        // 6. Project prompt.
+        Pick projectPick = ask(elicitation, context.projectMessage(), PROJECT, context.projectTitles());
+        if (projectPick.notCreated() != null) {
+            return ToolResponse.success(projectPick.notCreated());
+        }
+        Project project = context.projects().get(projectPick.value());
+
+        // 7. Visible activities of the picked project.
+        Map<String, Activity> activities = activityOptions(context, project);
+        if (activities.isEmpty()) {
+            return noActivity(project);
+        }
+
+        // 8. Activity prompt; accepting it is the confirmation.
+        Pick activityPick = ask(elicitation, context.activityMessage(project), ACTIVITY, activityTitles(activities));
+        if (activityPick.notCreated() != null) {
+            return ToolResponse.success(activityPick.notCreated());
+        }
+
+        // 9. The single write.
+        return create(context, project, activities.get(activityPick.value()));
+    }
+
+    /**
+     * Steps 6–9 with a stateless protocol version (spec 002, rules 14b–14f). Steps 1–5 already
+     * ran again in this round; which prompt is answered follows from the echoed request state,
+     * which is checked against this call's arguments and never trusted beyond that.
+     */
+    private ToolResponse promptOverRounds(Elicitation elicitation, Context context, PromptState expected)
+            throws KimaiException {
+        String rawState = elicitation.requestState();
+        if (rawState == null) {
+            // First round: ask for the project.
+            throw elicitation.inputRequired()
+                    .addElicitationRequest(PROJECT, request(elicitation, context.projectMessage(), PROJECT,
+                            context.projectTitles()))
+                    .setRequestState(expected.encode())
+                    .build();
+        }
+        Optional<PromptState> state = PromptState.decode(rawState).filter(expected::sameEntry);
+        if (state.isEmpty()) {
+            return ToolResponse.success(CANCELLED);
+        }
+
+        if (state.get().project() == null) {
+            // 6. The project prompt was answered.
+            Pick projectPick = evaluate(elicitation, PROJECT, context.projectTitles());
+            if (projectPick.notCreated() != null) {
+                return ToolResponse.success(projectPick.notCreated());
+            }
+            Project project = context.projects().get(projectPick.value());
+            // 7. Visible activities of the picked project, then 8. ask for the activity.
+            Map<String, Activity> activities = activityOptions(context, project);
+            if (activities.isEmpty()) {
+                return noActivity(project);
+            }
+            throw elicitation.inputRequired()
+                    .addElicitationRequest(ACTIVITY, request(elicitation, context.activityMessage(project), ACTIVITY,
+                            activityTitles(activities)))
+                    .setRequestState(expected.withProject(projectPick.value()).encode())
+                    .build();
+        }
+
+        // 8. The activity prompt was answered; the picked project must still be on offer.
+        Project project = context.projects().get(state.get().project());
+        if (project == null) {
+            return ToolResponse.success(CANCELLED);
+        }
+        Map<String, Activity> activities = activityOptions(context, project);
+        if (activities.isEmpty()) {
+            return noActivity(project);
+        }
+        Pick activityPick = evaluate(elicitation, ACTIVITY, activityTitles(activities));
+        if (activityPick.notCreated() != null) {
+            return ToolResponse.success(activityPick.notCreated());
+        }
+
+        // 9. The single write.
+        return create(context, project, activities.get(activityPick.value()));
+    }
+
+    private Map<String, Activity> activityOptions(Context context, Project project) throws KimaiException {
+        Map<String, Activity> options = new LinkedHashMap<>();
+        for (Activity activity : PickLists.orderActivities(
+                kimaiClient.fetchVisibleActivities(context.url(), context.token(), project.id()))) {
+            options.put(String.valueOf(activity.id()), activity);
+        }
+        return options;
+    }
+
+    private static Map<String, String> activityTitles(Map<String, Activity> activities) {
+        Map<String, String> titles = new LinkedHashMap<>();
+        activities.forEach((id, activity) -> titles.put(id, activity.name()));
+        return titles;
+    }
+
+    private static ToolResponse noActivity(Project project) {
+        return ToolResponse.error("No visible activity found in Kimai for project \"" + project.name()
+                + "\". Nothing was created.");
+    }
+
+    private ToolResponse create(Context context, Project project, Activity activity) throws KimaiException {
+        TimesheetEntry entry = context.entry();
+        long id = kimaiWriteClient.createTimesheet(entry.beginLocal(), entry.endLocal(), project.id(),
+                activity.id(), context.description());
+        return ToolResponse.success("Created timesheet " + id + " on " + entry.date() + " " + entry.timeRange()
+                + ", project \"" + project.name() + "\", activity \"" + activity.name() + "\".");
     }
 
     private static String title(Project project) {
         return project.name() + " (" + project.customer() + ")";
     }
 
-    /**
-     * Asks the user to pick one of {@code options} (value to title, in display order). Only
-     * {@code accept} with an offered value yields a pick; {@code decline} yields "declined";
-     * {@code cancel}, a timeout, any failure or a value that wasn't offered yield "cancelled".
-     */
+    /** A single-select prompt for {@code property} over {@code options} (value to title, in display order). */
+    private static ElicitationRequest request(Elicitation elicitation, String message, String property,
+            Map<String, String> options) {
+        return elicitation.requestBuilder()
+                .setMessage(message)
+                .addSchemaProperty(property, new SingleSelectEnumSchema(null, null,
+                        List.copyOf(options.keySet()), List.copyOf(options.values()), true, null))
+                .build();
+    }
+
+    /** Sends the prompt during the call (stateful protocol versions) and evaluates the answer. */
     private static Pick ask(Elicitation elicitation, String message, String property, Map<String, String> options) {
         try {
-            ElicitationRequest request = elicitation.requestBuilder()
-                    .setMessage(message)
-                    .addSchemaProperty(property, new SingleSelectEnumSchema(null, null,
-                            List.copyOf(options.keySet()), List.copyOf(options.values()), true, null))
-                    .build();
-            ElicitationResponse response = request.sendAndAwait();
-            if (response.action() == ElicitationResponse.Action.DECLINE) {
-                return new Pick(null, DECLINED);
-            }
-            if (response.action() != ElicitationResponse.Action.ACCEPT || response.content() == null) {
-                return new Pick(null, CANCELLED);
-            }
-            String value = response.content().getString(property);
-            if (value == null || !options.containsKey(value)) {
-                return new Pick(null, CANCELLED);
-            }
-            return new Pick(value, null);
+            return pick(request(elicitation, message, property, options).sendAndAwait(), property, options);
         } catch (Exception e) {
+            return failed(property, e);
+        }
+    }
+
+    /** Evaluates the answer under {@code property} in this round's {@code inputResponses} (stateless versions). */
+    private static Pick evaluate(Elicitation elicitation, String property, Map<String, String> options) {
+        try {
+            return pick(elicitation.inputResponses().getElicitationResponse(property), property, options);
+        } catch (Exception e) {
+            return failed(property, e);
+        }
+    }
+
+    /**
+     * Only {@code accept} with an offered value yields a pick; {@code decline} yields "declined";
+     * {@code cancel}, a missing answer or a value that wasn't offered yield "cancelled".
+     */
+    private static Pick pick(ElicitationResponse response, String property, Map<String, String> options) {
+        if (response == null) {
             return new Pick(null, CANCELLED);
         }
+        if (response.action() == ElicitationResponse.Action.DECLINE) {
+            return new Pick(null, DECLINED);
+        }
+        if (response.action() != ElicitationResponse.Action.ACCEPT || response.content() == null) {
+            return new Pick(null, CANCELLED);
+        }
+        String value = response.content().getString(property);
+        if (value == null || !options.containsKey(value)) {
+            return new Pick(null, CANCELLED);
+        }
+        return new Pick(value, null);
+    }
+
+    /** Spec 002, rule 14a: an elicitation failure is logged (class and message only), then treated as cancel. */
+    private static Pick failed(String property, Exception e) {
+        LOG.warnf("The %s prompt failed: %s: %s", property, e.getClass().getName(), e.getMessage());
+        return new Pick(null, CANCELLED);
     }
 }
