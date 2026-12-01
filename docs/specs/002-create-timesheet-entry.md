@@ -12,7 +12,7 @@ depends-on: [001]
 After spec 001 has pointed out a gap, the AI assistant should be able to fill it: an MCP
 tool creates one finished timesheet entry in Kimai for the token owner. Project and
 activity are inferred automatically where that's unambiguous – from names the AI passes
-as hints, from this month's entries with the same description, or because there is only
+as hints, from the latest entries with the same description, or because there is only
 one option – and written directly; the result tells the user what was set and why. Only
 what can't be inferred is asked via MCP elicitation. Writes stay confined to one small,
 structurally checked class.
@@ -24,8 +24,13 @@ structurally checked class.
   spec 001, rule 1). "Now", "today" and "current month" are taken from that bean too.
 - **Entry**: the timesheet to create, given by date, begin time, end time and an
   optional description, plus a project and an activity that are inferred or picked.
-- **Allowed period**: from the 1st of the current month 00:00 up to and including now
-  (local time).
+- **Grace window**: the 1st, 2nd and 3rd day of the current month (local time).
+- **Allowed period**: up to and including now (local time), starting at
+  - 00:00 of the third-to-last day of the previous month while today is in the grace
+    window (on 2026-12-01 to 2026-12-03: from 2026-11-28; on 2027-03-01: from 2027-02-26;
+    on 2028-03-01: from 2028-02-27),
+  - otherwise 00:00 of the 1st of the current month.
+- **Period start**: the first day of the allowed period, as `yyyy-MM-dd`.
 - **Overlap**: an existing timesheet of the token owner overlaps the entry if it starts
   before the entry's end and ends after the entry's begin (half-open intervals; touching,
   e.g. existing end 12:00 = new begin 12:00, is no overlap). A running entry is treated
@@ -33,9 +38,13 @@ structurally checked class.
 - **Hint**: the optional tool arguments `project` and `activity` – free-text names the AI
   assistant took from the conversation. Missing, empty or blank-only hints are absent.
 - **Project title**: `<project name> (<customer name>)`, e.g. `Website Relaunch (ACME)`.
-- **Month timesheets**: the token owner's timesheets from the 1st of the current month
-  00:00 up to now (the same data that orders the project prompt, rule 4).
-- **History match**: a month timesheet whose description, trimmed and compared
+- **Recent timesheets**: the token owner's 10 latest timesheets by begin time that have
+  ended by now (end not after now), from any month, as returned by the recent query
+  (see *Outgoing calls*). Running entries and entries ending after now are never recent
+  timesheets: if Kimai returns any, the tool ignores them. There are fewer than 10 if the
+  token owner has fewer, or if the tool ignored any. They order the project prompt
+  (rule 4) and are the source of history matches.
+- **History match**: a recent timesheet whose description, trimmed and compared
   case-insensitively, equals the entry's description. Timesheets without description
   never match.
 - **Inferred**: set by the tool without asking the user (rules 4a–4d). **Picked**: chosen
@@ -62,12 +71,15 @@ structurally checked class.
    send a `user` field, so Kimai assigns the entry to the token owner.
 2. `date` is `YYYY-MM-DD`; `begin` and `end` are `HH:mm` (24 h) local times on that date.
    `end` must be strictly after `begin`; entries crossing midnight are not possible.
-3. The whole entry must lie in the allowed period: `date` is in the current month and
-   not after today, and if `date` is today, `end` is not after now (equal is allowed).
+3. The whole entry must lie in the allowed period: `date` is not before the period start
+   and not after today, and if `date` is today, `end` is not after now (equal is
+   allowed). Outside the grace window the period start is the 1st of the current month;
+   inside it, the last three days of the previous month are allowed as well, earlier
+   days of the previous month are not.
 4. Project and activity are never passed as IDs. The tool first tries to infer each
    (rules 4a–4d); only what can't be inferred is asked in a prompt. The prompts offer:
-   - **Projects**: all visible projects Kimai returns for the token owner. Projects the
-     token owner has month timesheets for come first, the one with the latest such
+   - **Projects**: all visible projects Kimai returns for the token owner. Projects that
+     appear in the recent timesheets come first, the one with the latest such
      timesheet first; all others follow alphabetically by name (case-insensitive), then
      by customer name.
    - **Activities**: all visible activities Kimai returns for the project (inferred or
@@ -116,7 +128,7 @@ structurally checked class.
    1. configuration (`KIMAI_URL`, `KIMAI_API_TOKEN`),
    2. argument validation (rules 2–6a),
    3. overlap check (rule 10),
-   4. `GET` projects and the month timesheets,
+   4. `GET` projects and the recent timesheets,
    5. project inference (rule 4a); if not inferred: elicitation capability (rule 9),
       then project prompt,
    6. `GET` activities of the project,
@@ -152,7 +164,7 @@ structurally checked class.
     `{"method":"elicitation/create","params":{…}}` with the same message and schema as in
     the stateful case – and a `requestState`.
 14c. Every round runs steps 1–4 of rule 8 again (configuration, arguments, overlap check,
-    projects and month timesheets). A failing step ends the round with its error, as in
+    projects and recent timesheets). A failing step ends the round with its error, as in
     the stateful case; in particular nothing is written if an overlapping entry appeared
     in the meantime.
 14d. Rounds:
@@ -306,7 +318,7 @@ and `description` (string or `null`).
 | Call | Details |
 |---|---|
 | `GET {KIMAI_URL}/api/timesheets` (overlap) | Query `begin={date-1}T00:00:00`, `end={date+1}T00:00:00`, `page=N`; all pages via `X-Total-Pages`. |
-| `GET {KIMAI_URL}/api/timesheets` (month) | Query `begin={1st of month}T00:00:00`, `end={now as yyyy-MM-ddTHH:mm:ss}`, `page=N`; all pages via `X-Total-Pages`. Used for the project order (rule 4) and for history matches (rules 4a, 4b). |
+| `GET {KIMAI_URL}/api/timesheets` (recent) | Query exactly `end={now as yyyy-MM-ddTHH:mm:ss}`, `state=2` (stopped entries only), `orderBy=begin`, `order=DESC`, `size=10`, `page=1` – no `begin`; only this one page is read, `X-Total-Pages` is ignored. Returned timesheets that are running or end after now are ignored. Used for the project order (rule 4) and for history matches (rules 4a, 4b). |
 | `GET {KIMAI_URL}/api/projects` | Query `visible=1`. JSON array of projects with `id`, `name`, `parentTitle` (customer name). |
 | `GET {KIMAI_URL}/api/activities` | Query `project={inferred or picked project ID}`, `visible=1`. JSON array of activities with `id`, `name`. |
 | `POST {KIMAI_URL}/api/timesheets` | Header `Content-Type: application/json`; body `{"begin":"2026-11-03T09:00:00","end":"2026-11-03T12:30:00","project":12,"activity":7,"description":"Fix login bug"}` – no other fields; `description` omitted if absent. Any 2xx counts as success; the response JSON contains the new `id`. |
@@ -323,7 +335,7 @@ Errors are returned with `isError: true` and exactly this text:
 | `begin` or `end` not `HH:mm` | `Invalid time: begin and end must be HH:mm.` |
 | `end` not after `begin` | `Invalid time range: end must be after begin.` |
 | `begin` or `end` skipped or repeated by a DST change | `Invalid time: <HH:mm> does not exist or is ambiguous on <date> because of a daylight saving time change.` |
-| Outside the allowed period | `Entries can only be created from the 1st of the current month up to now.` |
+| Outside the allowed period | `Entries can only be created from <period start> up to now.` – e.g. `Entries can only be created from 2026-11-01 up to now.` |
 | No visible project | `No visible project found in Kimai. Nothing was created.` |
 | No visible activity for the project | `No visible activity found in Kimai for project "<project name>". Nothing was created.` |
 | Overlap | `Overlaps existing timesheet <id> (<yyyy-MM-dd HH:mm>-<HH:mm or yyyy-MM-dd HH:mm if on another day, or "running">). Nothing was created.` |
@@ -340,13 +352,13 @@ elicitation capability; Kimai returns the projects
 `[{"id":12,"name":"Website Relaunch","parentTitle":"ACME"},{"id":20,"name":"Accounting","parentTitle":"Internal"}]`,
 for project 12 and for project 20 the activities
 `[{"id":7,"name":"Development"},{"id":8,"name":"Meetings"}]`, no timesheets
-(`X-Total-Pages: 1`) for both the overlap and the month query, and answers the `POST`
+(`X-Total-Pages: 1`) for both the overlap and the recent query, and answers the `POST`
 with `200` and `{"id":4711, …}`. The call is `create_timesheet_entry` with
 `date=2026-11-03`, `begin=09:00`, `end=12:30`, `description="Fix login bug"` and no
 `project` or `activity` ("the default call"). "The user accepts" means: the project
 prompt is accepted with `{"project":"12"}` and the activity prompt with
-`{"activity":"7"}`. "History 12/7" means the month query returns
-`[{"id":1,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"},{"id":2,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`.
+`{"activity":"7"}`. "History 12/7" means the recent query returns
+`[{"id":2,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"},{"id":1,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"}]`.
 All times are local.
 
 ### AC-1: Project prompt
@@ -390,7 +402,7 @@ All times are local.
 - **Then** Kimai receives no non-GET request, and the result has `isError: false` and the text `Not created: the confirmation was cancelled.`
 
 ### AC-9: Recently used projects come first
-- **Given** Kimai returns the projects `[{"id":12,"name":"Website Relaunch","parentTitle":"ACME"},{"id":20,"name":"Accounting","parentTitle":"Internal"},{"id":30,"name":"Zoo App","parentTitle":"Beta"},{"id":40,"name":"Backoffice","parentTitle":"Internal"}]`, and for the month query (`begin=2026-11-01T00:00:00`, `end=2026-11-18T10:00:00`) the timesheets `[{"id":1,"project":30,"activity":7,"description":null,"begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"},{"id":2,"project":20,"activity":7,"description":null,"begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`
+- **Given** Kimai returns the projects `[{"id":12,"name":"Website Relaunch","parentTitle":"ACME"},{"id":20,"name":"Accounting","parentTitle":"Internal"},{"id":30,"name":"Zoo App","parentTitle":"Beta"},{"id":40,"name":"Backoffice","parentTitle":"Internal"}]`, and for the recent query the timesheets `[{"id":2,"project":20,"activity":7,"description":null,"begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"},{"id":1,"project":30,"activity":7,"description":null,"begin":"2026-10-20T09:00:00+0200","end":"2026-10-20T10:00:00+0200"}]`
 - **When** the default call is made
 - **Then** the `oneOf` entries of the project prompt have the `const` values `20`, `30`, `40`, `12` in this order
 
@@ -456,18 +468,18 @@ All times are local.
 
 ### AC-22: Date in a previous month is rejected
 - **Given** the defaults
-- **When** the call is made with `date=2026-10-30`
-- **Then** the result has `isError: true` with `Entries can only be created from the 1st of the current month up to now.` and Kimai receives no request
+- **When** the call is made with `date=2026-10-31`
+- **Then** the result has `isError: true` with `Entries can only be created from 2026-11-01 up to now.` and Kimai receives no request
 
 ### AC-23: Future date is rejected
 - **Given** the defaults
 - **When** the call is made with `date=2026-11-19`
-- **Then** the result has `isError: true` with `Entries can only be created from the 1st of the current month up to now.` and Kimai receives no request
+- **Then** the result has `isError: true` with `Entries can only be created from 2026-11-01 up to now.` and Kimai receives no request
 
 ### AC-24: Today with end in the future is rejected
 - **Given** the defaults
 - **When** the call is made with `date=2026-11-18`, `begin=09:00`, `end=10:30`
-- **Then** the result has `isError: true` with `Entries can only be created from the 1st of the current month up to now.` and Kimai receives no request
+- **Then** the result has `isError: true` with `Entries can only be created from 2026-11-01 up to now.` and Kimai receives no request
 
 ### AC-25: Today ending exactly now is allowed
 - **Given** the defaults
@@ -674,7 +686,7 @@ All times are local.
 - **Then** no elicitation request is sent and Kimai receives one `POST /api/timesheets`
 
 ### AC-66: Disagreeing history infers only the project
-- **Given** the month query returns `[{"id":1,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"},{"id":2,"project":12,"activity":8,"description":"Fix login bug","begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`
+- **Given** the recent query returns `[{"id":1,"project":12,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"},{"id":2,"project":12,"activity":8,"description":"Fix login bug","begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`
 - **When** the default call is made
 - **Then** the first elicitation request the client receives is the activity prompt with the message of AC-2
 
@@ -689,12 +701,12 @@ All times are local.
 - **Then** the first elicitation request the client receives is the activity prompt, whose message contains the line `Project: Accounting (Internal)`
 
 ### AC-69: History pointing to an invisible project is not used
-- **Given** the month query returns `[{"id":1,"project":99,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"}]`
+- **Given** the recent query returns `[{"id":1,"project":99,"activity":7,"description":"Fix login bug","begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"}]`
 - **When** the default call is made
 - **Then** the client receives the project prompt with the `oneOf` entries of AC-1
 
 ### AC-70: No history inference without description
-- **Given** the month query returns `[{"id":1,"project":12,"activity":7,"description":null,"begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"}]`
+- **Given** the recent query returns `[{"id":1,"project":12,"activity":7,"description":null,"begin":"2026-11-10T09:00:00+0100","end":"2026-11-10T10:00:00+0100"}]`
 - **When** the default call is made with `description` omitted
 - **Then** the client receives the project prompt
 
@@ -733,14 +745,70 @@ All times are local.
 - **When** the default call is made with `project="relaunch"` and retried with `inputResponses.activity` = accept `{"activity":"7"}`
 - **Then** the result text is the one of AC-59, and Kimai receives exactly one `POST` with the body of AC-3
 
+### AC-78: Recent query asks for the 10 latest timesheets
+- **Given** the defaults
+- **When** the default call is made
+- **Then** Kimai receives a `GET /api/timesheets` whose query parameters are exactly `end=2026-11-18T10:00:00`, `state=2`, `orderBy=begin`, `order=DESC`, `size=10` and `page=1`
+
+### AC-79: Last day of the previous month is allowed in the grace window
+- **Given** now is Wednesday 2026-12-02 10:00
+- **When** the call is made with `date=2026-11-30` and the user accepts
+- **Then** Kimai receives one `POST` with `"begin":"2026-11-30T09:00:00"` and `"end":"2026-11-30T12:30:00"`
+
+### AC-80: Third-to-last day of the previous month is allowed on the 3rd
+- **Given** now is Thursday 2026-12-03 10:00
+- **When** the call is made with `date=2026-11-28` and the user accepts
+- **Then** Kimai receives one `POST /api/timesheets`
+
+### AC-81: Earlier days of the previous month are rejected in the grace window
+- **Given** now is Wednesday 2026-12-02 10:00
+- **When** the call is made with `date=2026-11-27`
+- **Then** the result has `isError: true` with `Entries can only be created from 2026-11-28 up to now.` and Kimai receives no request
+
+### AC-82: Previous month is rejected after the grace window
+- **Given** now is Friday 2026-12-04 08:00
+- **When** the call is made with `date=2026-11-30`
+- **Then** the result has `isError: true` with `Entries can only be created from 2026-12-01 up to now.` and Kimai receives no request
+
+### AC-83: Grace window in a leap-year February
+- **Given** now is Wednesday 2028-03-01 10:00
+- **When** the call is made with `date=2028-02-27` and the user accepts
+- **Then** Kimai receives one `POST` with `"begin":"2028-02-27T09:00:00"`
+
+### AC-84: Grace window in a common-year February
+- **Given** now is Monday 2027-03-01 10:00
+- **When** the call is made with `date=2027-02-25`
+- **Then** the result has `isError: true` with `Entries can only be created from 2027-02-26 up to now.` and Kimai receives no request
+
+### AC-85: Earlier entries from the previous month are used for inference
+- **Given** now is Tuesday 2026-12-01 10:00 and history 12/7 (entries on 2026-11-10 and 2026-11-12)
+- **When** the call is made with `date=2026-12-01`, `begin=08:00`, `end=09:00`, `description="Fix login bug"`
+- **Then** no elicitation request is sent, Kimai receives one `POST` with `"project":12` and `"activity":7`, and the result text is `Created timesheet 4711 on 2026-12-01 08:00-09:00 (1.0 h), project "Website Relaunch (ACME)" (inferred from earlier entries), activity "Development" (inferred from earlier entries).`
+
+### AC-86: Entries ending after now are ignored for inference
+- **Given** the recent query returns `[{"id":3,"project":20,"activity":8,"description":"Fix login bug","begin":"2026-11-18T09:00:00+0100","end":"2026-11-18T11:00:00+0100"}]` followed by the two timesheets of history 12/7
+- **When** the default call is made
+- **Then** no elicitation request is sent, Kimai receives one `POST` with the body of AC-3, and the result text is the one of AC-64
+
+### AC-87: Running entries are ignored for inference
+- **Given** the recent query returns `[{"id":4,"project":20,"activity":8,"description":"Fix login bug","begin":"2026-11-18T08:00:00+0100","end":null}]` followed by the two timesheets of history 12/7
+- **When** the default call is made
+- **Then** no elicitation request is sent, Kimai receives one `POST` with the body of AC-3, and the result text is the one of AC-64
+
+### AC-88: Entries ending after now don't affect the project order
+- **Given** Kimai returns the projects of AC-9, and the recent query returns `[{"id":3,"project":40,"activity":7,"description":null,"begin":"2026-11-18T09:00:00+0100","end":"2026-11-18T11:00:00+0100"},{"id":2,"project":20,"activity":7,"description":null,"begin":"2026-11-12T09:00:00+0100","end":"2026-11-12T10:00:00+0100"}]`
+- **When** the default call is made
+- **Then** the `oneOf` entries of the project prompt have the `const` values `20`, `40`, `12`, `30` in this order
+
 ## Out of scope
 
 - Updating, deleting, restarting or stopping timesheets; starting timers.
 - Creating several entries per call, or entries for other users.
-- Entries crossing midnight; entries before the current month or in the future.
+- Entries crossing midnight; entries before the allowed period or in the future; a grace
+  window counted in working days or a configurable grace window.
 - Passing project or activity as IDs; fuzzy or typo-tolerant matching of hints; a
   separate tool that lists projects or activities.
-- Inferring from timesheets before the current month, from similar (not equal)
+- Inferring from timesheets other than the 10 recent ones, from similar (not equal)
   descriptions, or by majority when earlier entries disagree.
 - A confirmation prompt for entries whose project and activity are both inferred.
 - Hidden (invisible) projects and activities.
@@ -774,3 +842,12 @@ All times are local.
   what can't be inferred is asked as before. The elicitation capability is therefore only
   required when a prompt is needed. The default test setup now has two projects and two
   activities so the existing prompt criteria still exercise the prompts.
+- **2026-12-01 – Last three days of the previous month allowed at the start of a month;
+  inference uses the 10 latest entries.** Manual testing showed that entries forgotten at
+  the end of a month could not be booked once the new month had started. On the 1st–3rd
+  of a month the allowed period now also covers the previous month's last three days, and
+  the out-of-period error names the concrete start date. Because this month's timesheets
+  are nearly empty at the start of a month, project order and history inference now use
+  the token owner's 10 latest timesheets that have ended by now, regardless of month,
+  instead of the month query. Running entries and entries ending after now are ignored,
+  so entries booked ahead can't distort inference.
