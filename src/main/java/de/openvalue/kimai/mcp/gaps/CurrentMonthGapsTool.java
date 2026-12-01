@@ -101,17 +101,25 @@ public class CurrentMonthGapsTool {
         Optional<Map<LocalDate, String>> fetched = holidayClient.fetchHolidays(holidayApiUrl, from.getYear(),
                 holidayState);
         if (fetched.isPresent()) {
-            fetched.get().forEach((date, name) -> {
-                if (!date.isBefore(from) && !date.isAfter(to) && GapCalculator.isWeekday(date)) {
-                    holidays.put(date, name);
-                }
-            });
+            holidays.putAll(weekdayHolidaysWithin(fetched.get(), from, to));
         } else {
             warnings.add(HOLIDAYS_UNKNOWN);
         }
 
         Result result = GapCalculator.calculate(from, to, zone, target.get(), timesheets, holidays.keySet());
         return ToolResponse.success(toJson(from, to, target.get(), result, holidays, runningEntry, warnings));
+    }
+
+    /** The public holidays between {@code from} and {@code to} (inclusive) that fall on Monday to Friday. */
+    static Map<LocalDate, String> weekdayHolidaysWithin(Map<LocalDate, String> holidays, LocalDate from,
+            LocalDate to) {
+        Map<LocalDate, String> within = new TreeMap<>();
+        holidays.forEach((date, name) -> {
+            if (!date.isBefore(from) && !date.isAfter(to) && GapCalculator.isWeekday(date)) {
+                within.put(date, name);
+            }
+        });
+        return within;
     }
 
     static Optional<BigDecimal> parseDailyTarget(String value) {
