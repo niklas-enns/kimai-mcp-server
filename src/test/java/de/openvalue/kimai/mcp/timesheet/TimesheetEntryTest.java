@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import de.openvalue.kimai.mcp.gaps.KimaiClient.ExistingTimesheet;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -52,6 +53,21 @@ class TimesheetEntryTest {
         String error = TimesheetEntry.validate("2027-03-28", "02:10", "02:40", march).error();
         assertEquals("Invalid time: 02:10 does not exist or is ambiguous on 2027-03-28 because of a daylight "
                 + "saving time change.", error);
+    }
+
+    @Test
+    void periodStartCoversTheLastThreeDaysOfThePreviousMonthInTheGraceWindow() {
+        assertEquals(LocalDate.of(2026, 11, 28), TimesheetEntry.periodStart(LocalDate.of(2026, 12, 1)));
+        assertEquals(LocalDate.of(2026, 11, 28), TimesheetEntry.periodStart(LocalDate.of(2026, 12, 3)));
+        assertEquals(LocalDate.of(2026, 12, 1), TimesheetEntry.periodStart(LocalDate.of(2026, 12, 4)));
+        assertEquals(LocalDate.of(2027, 2, 26), TimesheetEntry.periodStart(LocalDate.of(2027, 3, 1)));
+        assertEquals(LocalDate.of(2028, 2, 27), TimesheetEntry.periodStart(LocalDate.of(2028, 3, 2)));
+        assertEquals(LocalDate.of(2026, 12, 29), TimesheetEntry.periodStart(LocalDate.of(2027, 1, 2)));
+    }
+
+    @Test
+    void outsidePeriodErrorNamesThePeriodStart() {
+        assertEquals("Entries can only be created from 2026-11-01 up to now.", error("2026-10-31", "09:00", "10:00"));
     }
 
     @Test

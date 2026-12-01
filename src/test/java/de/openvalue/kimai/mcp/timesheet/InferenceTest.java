@@ -8,6 +8,7 @@ import de.openvalue.kimai.mcp.gaps.KimaiClient.ExistingTimesheet;
 import de.openvalue.kimai.mcp.gaps.KimaiClient.Project;
 import de.openvalue.kimai.mcp.timesheet.Inference.Inferred;
 import de.openvalue.kimai.mcp.timesheet.Inference.Reason;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -28,13 +29,27 @@ class InferenceTest {
     }
 
     private static Optional<Inferred<Project>> project(List<Project> visible, String hint, String description,
-            List<ExistingTimesheet> month) {
-        return Inference.project(visible, Optional.ofNullable(hint), Optional.ofNullable(description), month);
+            List<ExistingTimesheet> recent) {
+        return Inference.project(visible, Optional.ofNullable(hint), Optional.ofNullable(description), recent);
     }
 
     private static Optional<Inferred<Activity>> activity(List<Activity> visible, String hint, String description,
-            List<ExistingTimesheet> month) {
-        return Inference.activity(visible, 12, Optional.ofNullable(hint), Optional.ofNullable(description), month);
+            List<ExistingTimesheet> recent) {
+        return Inference.activity(visible, 12, Optional.ofNullable(hint), Optional.ofNullable(description), recent);
+    }
+
+    @Test
+    void recentTimesheetsIgnoreRunningAndFutureEndingEntries() {
+        Instant now = OffsetDateTime.parse("2026-11-18T10:00:00+01:00").toInstant();
+        ExistingTimesheet endsNow = new ExistingTimesheet(1, 12, 7, null,
+                OffsetDateTime.parse("2026-11-18T09:00:00+01:00"), OffsetDateTime.parse("2026-11-18T10:00:00+01:00"));
+        ExistingTimesheet endsLater = new ExistingTimesheet(2, 20, 8, null,
+                OffsetDateTime.parse("2026-11-18T09:00:00+01:00"), OffsetDateTime.parse("2026-11-18T11:00:00+01:00"));
+        ExistingTimesheet running = new ExistingTimesheet(3, 20, 8, null,
+                OffsetDateTime.parse("2026-11-18T08:00:00+01:00"), null);
+        ExistingTimesheet earlier = history(12, 7, "x");
+        assertEquals(List.of(endsNow, earlier),
+                Inference.endedBy(List.of(endsLater, endsNow, running, earlier), now));
     }
 
     @Test

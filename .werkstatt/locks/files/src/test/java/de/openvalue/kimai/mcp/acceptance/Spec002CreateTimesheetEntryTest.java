@@ -34,8 +34,7 @@ import org.junit.jupiter.api.Test;
 @WithTestResource(Spec002WireMockResource.class)
 class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
 
-    private static final String OUTSIDE_PERIOD =
-            "Entries can only be created from the 1st of the current month up to now.";
+    private static final String OUTSIDE_PERIOD = "Entries can only be created from 2026-11-01 up to now.";
     private static final String PROJECTS_OF_AC_10 =
             "[{\"id\":13,\"name\":\"Website Relaunch\",\"parentTitle\":\"Globex\"},"
                     + "{\"id\":12,\"name\":\"Website Relaunch\",\"parentTitle\":\"ACME\"}]";
@@ -129,15 +128,12 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     @Test
     @DisplayName("AC-9: Recently used projects come first")
     void ac09_recentlyUsedProjectsComeFirst() {
-        kimaiReturnsProjects("[{\"id\":12,\"name\":\"Website Relaunch\",\"parentTitle\":\"ACME\"},"
-                + "{\"id\":20,\"name\":\"Accounting\",\"parentTitle\":\"Internal\"},"
-                + "{\"id\":30,\"name\":\"Zoo App\",\"parentTitle\":\"Beta\"},"
-                + "{\"id\":40,\"name\":\"Backoffice\",\"parentTitle\":\"Internal\"}]");
-        kimaiReturnsForMonthQuery(
-                "{\"id\":1,\"project\":30,\"activity\":7,\"description\":null,"
-                        + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}",
+        kimaiReturnsProjects(PROJECTS_OF_AC_9);
+        kimaiReturnsForRecentQuery(
                 "{\"id\":2,\"project\":20,\"activity\":7,\"description\":null,"
-                        + "\"begin\":\"2026-11-12T09:00:00+0100\",\"end\":\"2026-11-12T10:00:00+0100\"}");
+                        + "\"begin\":\"2026-11-12T09:00:00+0100\",\"end\":\"2026-11-12T10:00:00+0100\"}",
+                "{\"id\":1,\"project\":30,\"activity\":7,\"description\":null,"
+                        + "\"begin\":\"2026-10-20T09:00:00+0200\",\"end\":\"2026-10-20T10:00:00+0200\"}");
 
         call(defaultArgs(), cancel());
 
@@ -281,7 +277,7 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     @Test
     @DisplayName("AC-22: Date in a previous month is rejected")
     void ac22_dateInAPreviousMonthIsRejected() {
-        ToolResult result = call(defaultArgsWith("date", "2026-10-30"), cancel());
+        ToolResult result = call(defaultArgsWith("date", "2026-10-31"), cancel());
 
         assertError(result, OUTSIDE_PERIOD);
         assertNoKimaiRequest();
@@ -617,9 +613,7 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
 
         assertNoElicitation();
         assertSinglePostWithDefaultBody();
-        assertSuccess(result, "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
-                + "project \"Website Relaunch (ACME)\" (inferred from earlier entries), "
-                + "activity \"Development\" (inferred from earlier entries).");
+        assertSuccess(result, RESULT_OF_AC_64);
     }
 
     @Test
@@ -636,7 +630,7 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     @Test
     @DisplayName("AC-66: Disagreeing history infers only the project")
     void ac66_disagreeingHistoryInfersOnlyTheProject() {
-        kimaiReturnsForMonthQuery(
+        kimaiReturnsForRecentQuery(
                 "{\"id\":1,\"project\":12,\"activity\":7,\"description\":\"Fix login bug\","
                         + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}",
                 "{\"id\":2,\"project\":12,\"activity\":8,\"description\":\"Fix login bug\","
@@ -674,7 +668,7 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     @Test
     @DisplayName("AC-69: History pointing to an invisible project is not used")
     void ac69_historyPointingToAnInvisibleProjectIsNotUsed() {
-        kimaiReturnsForMonthQuery(
+        kimaiReturnsForRecentQuery(
                 "{\"id\":1,\"project\":99,\"activity\":7,\"description\":\"Fix login bug\","
                         + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}");
 
@@ -686,7 +680,7 @@ class Spec002CreateTimesheetEntryTest extends Spec002AcceptanceSupport {
     @Test
     @DisplayName("AC-70: No history inference without description")
     void ac70_noHistoryInferenceWithoutDescription() {
-        kimaiReturnsForMonthQuery(
+        kimaiReturnsForRecentQuery(
                 "{\"id\":1,\"project\":12,\"activity\":7,\"description\":null,"
                         + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}");
         Map<String, Object> args = defaultArgs();

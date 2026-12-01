@@ -1,5 +1,6 @@
 package de.openvalue.kimai.mcp.acceptance;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.absent;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
@@ -22,6 +23,8 @@ import io.quarkus.test.junit.QuarkusMock;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -51,17 +54,27 @@ abstract class Spec002AcceptanceSupport {
             + "{\"id\":20,\"name\":\"Accounting\",\"parentTitle\":\"Internal\"}]";
     static final String DEFAULT_ACTIVITIES = "[{\"id\":7,\"name\":\"Development\"},{\"id\":8,\"name\":\"Meetings\"}]";
 
-    /** Month query of the defaults: 1st of November 00:00 up to now (2026-11-18 10:00). */
-    static final String MONTH_BEGIN = "2026-11-01T00:00:00";
-    static final String MONTH_END = "2026-11-18T10:00:00";
+    /** "Now" of the defaults as sent in the recent query's {@code end} parameter. */
+    static final String DEFAULT_NOW = "2026-11-18T10:00:00";
 
-    /** "History 12/7": two month timesheets with the default description on project 12, activity 7. */
+    /** "History 12/7": two recent timesheets with the default description on project 12, activity 7. */
     static final String[] HISTORY_12_7 = {
-        "{\"id\":1,\"project\":12,\"activity\":7,\"description\":\"Fix login bug\","
-                + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}",
         "{\"id\":2,\"project\":12,\"activity\":7,\"description\":\"Fix login bug\","
-                + "\"begin\":\"2026-11-12T09:00:00+0100\",\"end\":\"2026-11-12T10:00:00+0100\"}"
+                + "\"begin\":\"2026-11-12T09:00:00+0100\",\"end\":\"2026-11-12T10:00:00+0100\"}",
+        "{\"id\":1,\"project\":12,\"activity\":7,\"description\":\"Fix login bug\","
+                + "\"begin\":\"2026-11-10T09:00:00+0100\",\"end\":\"2026-11-10T10:00:00+0100\"}"
     };
+
+    /** The projects of AC-9 (also used by AC-88). */
+    static final String PROJECTS_OF_AC_9 = "[{\"id\":12,\"name\":\"Website Relaunch\",\"parentTitle\":\"ACME\"},"
+            + "{\"id\":20,\"name\":\"Accounting\",\"parentTitle\":\"Internal\"},"
+            + "{\"id\":30,\"name\":\"Zoo App\",\"parentTitle\":\"Beta\"},"
+            + "{\"id\":40,\"name\":\"Backoffice\",\"parentTitle\":\"Internal\"}]";
+
+    /** The result text of AC-64 (also used by AC-86 and AC-87). */
+    static final String RESULT_OF_AC_64 = "Created timesheet 4711 on 2026-11-03 09:00-12:30 (3.5 h), "
+            + "project \"Website Relaunch (ACME)\" (inferred from earlier entries), "
+            + "activity \"Development\" (inferred from earlier entries).";
 
     /** The POST body of the default call when the user accepts (AC-3). */
     static final String DEFAULT_BODY = "{\"begin\":\"2026-11-03T09:00:00\",\"end\":\"2026-11-03T12:30:00\","
@@ -138,7 +151,7 @@ abstract class Spec002AcceptanceSupport {
         kimaiReturnsProjects(DEFAULT_PROJECTS);
         kimaiReturnsActivities(12, DEFAULT_ACTIVITIES);
         kimaiReturnsActivities(20, DEFAULT_ACTIVITIES);
-        // Default: no timesheets (overlap and month query), a single page.
+        // Default: no timesheets (overlap and recent query), a single page.
         kimaiReturnsTimesheets();
         // Default: the POST is answered with 200 and the new id 4711.
         kimaiPostResponds(200, "{\"id\":4711,\"begin\":\"2026-11-03T09:00:00+0100\","
@@ -195,14 +208,31 @@ abstract class Spec002AcceptanceSupport {
         kimaiReturnsTimesheetsFor("2026-11-02T00:00:00", "2026-11-04T00:00:00", timesheets);
     }
 
-    /** Kimai returns the given timesheets for the month query of the defaults. */
-    void kimaiReturnsForMonthQuery(String... timesheets) {
-        kimaiReturnsTimesheetsFor(MONTH_BEGIN, MONTH_END, timesheets);
+    /** Kimai returns the given timesheets, in this order, for the recent query of the defaults. */
+    void kimaiReturnsForRecentQuery(String... timesheets) {
+        kimaiReturnsForRecentQueryAt(DEFAULT_NOW, timesheets);
     }
 
-    /** "History 12/7". */
+    /**
+     * Kimai returns the given timesheets, in this order, for the recent query sent at the given
+     * "now" ({@code yyyy-MM-ddTHH:mm:ss}): {@code end=now}, {@code state=2}, {@code orderBy=begin},
+     * {@code order=DESC}, {@code size=10}, {@code page=1}, no {@code begin}.
+     */
+    void kimaiReturnsForRecentQueryAt(String now, String... timesheets) {
+        kimai.stubFor(get(urlPathEqualTo("/api/timesheets"))
+                .withQueryParam("begin", absent())
+                .withQueryParam("end", equalTo(now))
+                .withQueryParam("state", equalTo("2"))
+                .withQueryParam("orderBy", equalTo("begin"))
+                .withQueryParam("order", equalTo("DESC"))
+                .withQueryParam("size", equalTo("10"))
+                .withQueryParam("page", equalTo("1"))
+                .willReturn(page(1, timesheets)));
+    }
+
+    /** "History 12/7" for the recent query of the defaults. */
     void history12_7() {
-        kimaiReturnsForMonthQuery(HISTORY_12_7);
+        kimaiReturnsForRecentQuery(HISTORY_12_7);
     }
 
     void kimaiPostResponds(int status, String body) {
@@ -245,6 +275,30 @@ abstract class Spec002AcceptanceSupport {
                 .filter(e -> "POST".equals(e.getRequest().getMethod().getName()))
                 .filter(e -> "/api/timesheets".equals(URI.create(e.getRequest().getUrl()).getPath()))
                 .toList();
+    }
+
+    /** The query parameters (decoded, name to list of values) of every GET /api/timesheets Kimai received. */
+    List<Map<String, List<String>>> timesheetGetQueries() {
+        return kimai.getAllServeEvents().stream()
+                .filter(e -> "GET".equals(e.getRequest().getMethod().getName()))
+                .map(e -> URI.create(e.getRequest().getUrl()))
+                .filter(u -> "/api/timesheets".equals(u.getPath()))
+                .map(u -> queryParams(u.getRawQuery()))
+                .toList();
+    }
+
+    private static Map<String, List<String>> queryParams(String rawQuery) {
+        Map<String, List<String>> params = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return params;
+        }
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            String name = URLDecoder.decode(eq < 0 ? pair : pair.substring(0, eq), StandardCharsets.UTF_8);
+            String value = eq < 0 ? "" : URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+            params.computeIfAbsent(name, k -> new ArrayList<>()).add(value);
+        }
+        return params;
     }
 
     /** The body of the single POST /api/timesheets. */

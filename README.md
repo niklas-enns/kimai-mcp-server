@@ -65,7 +65,7 @@ the name `kimai`):
 ```
 
 The server writes an entry directly when it can infer project and activity (from the
-names the assistant passes as hints, from this month's entries with the same description,
+names the assistant passes as hints, from the latest entries with the same description,
 or because there is only one option); the result states what was set and why. Only what
 can't be inferred is asked via MCP elicitation, so the client permission above is the way
 to confirm every write. Clients without elicitation support can only create entries whose

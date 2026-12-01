@@ -119,6 +119,22 @@ public class KimaiClient {
         return timesheets;
     }
 
+    /**
+     * Fetches the token owner's latest stopped timesheets ending by {@code end}, newest begin
+     * first (spec 002, recent query). Only the first page of {@code size} entries is read.
+     */
+    public List<ExistingTimesheet> fetchRecentTimesheets(String baseUrl, String apiToken, LocalDateTime end,
+            int size) throws KimaiException {
+        URI uri = URI.create(stripTrailingSlash(baseUrl) + "/api/timesheets"
+                + "?end=" + QUERY_DATE_TIME.format(end)
+                + "&state=2&orderBy=begin&order=DESC"
+                + "&size=" + size
+                + "&page=1");
+        HttpResponse<String> response = send(getRequest(uri, apiToken));
+        checkStatus(response.statusCode());
+        return parse(response.body());
+    }
+
     private static HttpRequest getRequest(URI uri, String apiToken) {
         return HttpRequest.newBuilder(uri)
                 .timeout(TIMEOUT)

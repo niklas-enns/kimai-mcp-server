@@ -17,7 +17,6 @@ import io.quarkiverse.mcp.server.ToolArg;
 import io.quarkiverse.mcp.server.ToolResponse;
 import jakarta.inject.Inject;
 import java.time.Clock;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
@@ -49,6 +48,9 @@ public class CreateTimesheetEntryTool {
     static final String DECLINED = "Not created: the user declined the entry.";
     static final String CANCELLED = "Not created: the confirmation was cancelled.";
 
+    /** How many of the latest timesheets the recent query asks for. */
+    static final int RECENT_SIZE = 10;
+
     static final String PROJECT = "project";
     static final String ACTIVITY = "activity";
 
@@ -72,12 +74,12 @@ public class CreateTimesheetEntryTool {
     }
 
     /**
-     * What the prompts show, the visible projects (ID to project, in display order), the month
+     * What the prompts show, the visible projects (ID to project, in display order), the recent
      * timesheets and the hints used for inference.
      */
     private record Context(String url, String token, TimesheetEntry entry, Optional<String> description,
             Optional<String> projectHint, Optional<String> activityHint, String header, String descriptionLine,
-            Map<String, Project> projects, List<ExistingTimesheet> month) {
+            Map<String, Project> projects, List<ExistingTimesheet> recent) {
 
         String projectMessage() {
             return "Which project should this entry be booked on?" + header + descriptionLine;
@@ -95,12 +97,12 @@ public class CreateTimesheetEntryTool {
         }
 
         Optional<Inferred<Project>> inferProject() {
-            return Inference.project(List.copyOf(projects.values()), projectHint, description, month);
+            return Inference.project(List.copyOf(projects.values()), projectHint, description, recent);
         }
 
         Optional<Inferred<Activity>> inferActivity(Project project, Map<String, Activity> activities) {
             return Inference.activity(List.copyOf(activities.values()), project.id(), activityHint, description,
-                    month);
+                    recent);
         }
     }
 
@@ -108,11 +110,12 @@ public class CreateTimesheetEntryTool {
             description = """
                     Creates one finished timesheet entry in Kimai for the user owning the API token. \
                     Pass `project` and `activity` as names (not IDs) if they are known from the \
-                    conversation. The tool infers project and activity from these names, from this \
-                    month's entries with the same description, or because there is only one option, \
+                    conversation. The tool infers project and activity from these names, from the \
+                    latest entries with the same description, or because there is only one option, \
                     and then writes the entry directly; it asks the user only for what it can't infer. \
                     The result states what was set and why. The entry must lie between the 1st of the \
-                    current month and now, must not cross midnight and must not overlap existing \
+                    current month (on the 1st to 3rd of a month also the last three days of the \
+                    previous month) and now, must not cross midnight and must not overlap existing \
                     timesheets.""",
             annotations = @Tool.Annotations(readOnlyHint = false, destructiveHint = false, idempotentHint = false))
     ToolResponse createTimesheetEntry(
@@ -151,21 +154,21 @@ public class CreateTimesheetEntryTool {
                         + TimesheetEntry.describe(overlap.get(), clock.getZone()) + "). Nothing was created.");
             }
 
-            // 4. Visible projects and the month timesheets (project order and history matches).
+            // 4. Visible projects and the recent timesheets (project order and history matches).
             List<Project> projects = kimaiClient.fetchVisibleProjects(url, token);
             LocalDateTime now = LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
-            List<ExistingTimesheet> thisMonth = kimaiClient.fetchExistingTimesheets(url, token,
-                    LocalDate.now(clock).withDayOfMonth(1).atStartOfDay(), now);
+            List<ExistingTimesheet> recent = Inference.endedBy(
+                    kimaiClient.fetchRecentTimesheets(url, token, now, RECENT_SIZE), clock.instant());
             if (projects.isEmpty()) {
                 return ToolResponse.error(NO_PROJECT);
             }
             Map<String, Project> projectOptions = new LinkedHashMap<>();
-            for (Project visible : PickLists.orderProjects(projects, thisMonth)) {
+            for (Project visible : PickLists.orderProjects(projects, recent)) {
                 projectOptions.put(String.valueOf(visible.id()), visible);
             }
             Context context = new Context(url, token, entry, text, projectHint, activityHint,
                     "\nDate: " + entry.date() + "\nTime: " + entry.timeRange(),
-                    "\nDescription: " + text.orElse("(none)"), projectOptions, thisMonth);
+                    "\nDescription: " + text.orElse("(none)"), projectOptions, recent);
 
             boolean stateless = elicitation != null && !elicitation.isServerInitiatedRequestSupported();
             if (!stateless) {

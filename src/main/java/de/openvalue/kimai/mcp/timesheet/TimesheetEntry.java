@@ -27,7 +27,9 @@ record TimesheetEntry(LocalDate date, LocalTime begin, LocalTime end, ZonedDateT
     static final String INVALID_DATE = "Invalid date: expected YYYY-MM-DD.";
     static final String INVALID_TIME = "Invalid time: begin and end must be HH:mm.";
     static final String INVALID_RANGE = "Invalid time range: end must be after begin.";
-    static final String OUTSIDE_PERIOD = "Entries can only be created from the 1st of the current month up to now.";
+
+    /** Length of the grace window and number of previous-month days it allows (rule 3). */
+    private static final int GRACE_DAYS = 3;
 
     private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final Pattern TIME_PATTERN = Pattern.compile("([01]\\d|2[0-3]):[0-5]\\d");
@@ -70,11 +72,20 @@ record TimesheetEntry(LocalDate date, LocalTime begin, LocalTime end, ZonedDateT
         ZonedDateTime beginAt = day.atTime(beginTime).atZone(zone);
         ZonedDateTime endAt = day.atTime(endTime).atZone(zone);
         LocalDate today = LocalDate.now(clock);
-        if (day.isBefore(today.withDayOfMonth(1)) || day.isAfter(today)
-                || endAt.toInstant().isAfter(clock.instant())) {
-            return invalid(OUTSIDE_PERIOD);
+        LocalDate periodStart = periodStart(today);
+        if (day.isBefore(periodStart) || day.isAfter(today) || endAt.toInstant().isAfter(clock.instant())) {
+            return invalid("Entries can only be created from " + periodStart + " up to now.");
         }
         return new Validation(new TimesheetEntry(day, beginTime, endTime, beginAt, endAt), null);
+    }
+
+    /**
+     * The first day of the allowed period: the third-to-last day of the previous month while
+     * {@code today} is in the grace window (1st–3rd of the month), otherwise the 1st of the month.
+     */
+    static LocalDate periodStart(LocalDate today) {
+        LocalDate firstOfMonth = today.withDayOfMonth(1);
+        return today.getDayOfMonth() <= GRACE_DAYS ? firstOfMonth.minusDays(GRACE_DAYS) : firstOfMonth;
     }
 
     private static Validation invalid(String error) {

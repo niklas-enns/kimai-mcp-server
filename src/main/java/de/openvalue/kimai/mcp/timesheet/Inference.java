@@ -3,6 +3,7 @@ package de.openvalue.kimai.mcp.timesheet;
 import de.openvalue.kimai.mcp.gaps.KimaiClient.Activity;
 import de.openvalue.kimai.mcp.gaps.KimaiClient.ExistingTimesheet;
 import de.openvalue.kimai.mcp.gaps.KimaiClient.Project;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -53,14 +54,14 @@ final class Inference {
      * @param description the entry's description, already normalized (empty if absent)
      */
     static Optional<Inferred<Project>> project(List<Project> visible, Optional<String> hint,
-            Optional<String> description, List<ExistingTimesheet> month) {
+            Optional<String> description, List<ExistingTimesheet> recent) {
         if (hint.isPresent()) {
             Optional<Project> match = byHint(visible, hint.get(), p -> List.of(p.name(), title(p)), Inference::title);
             if (match.isPresent()) {
                 return Optional.of(new Inferred<>(match.get(), Reason.HINT));
             }
         }
-        List<ExistingTimesheet> matches = historyMatches(month, description);
+        List<ExistingTimesheet> matches = historyMatches(recent, description);
         Set<Long> projects = matches.stream().map(ExistingTimesheet::project).collect(Collectors.toSet());
         if (projects.size() == 1) {
             long id = projects.iterator().next();
@@ -83,14 +84,14 @@ final class Inference {
      * @param description the entry's description, already normalized (empty if absent)
      */
     static Optional<Inferred<Activity>> activity(List<Activity> visible, long projectId, Optional<String> hint,
-            Optional<String> description, List<ExistingTimesheet> month) {
+            Optional<String> description, List<ExistingTimesheet> recent) {
         if (hint.isPresent()) {
             Optional<Activity> match = byHint(visible, hint.get(), a -> List.of(a.name()), Activity::name);
             if (match.isPresent()) {
                 return Optional.of(new Inferred<>(match.get(), Reason.HINT));
             }
         }
-        Set<Long> activities = historyMatches(month, description).stream()
+        Set<Long> activities = historyMatches(recent, description).stream()
                 .filter(t -> t.project() == projectId)
                 .map(ExistingTimesheet::activity)
                 .collect(Collectors.toSet());
@@ -126,14 +127,24 @@ final class Inference {
         return partial.size() == 1 ? Optional.of(partial.get(0)) : Optional.empty();
     }
 
-    /** Month timesheets whose description, trimmed and case-insensitive, equals the entry's. */
-    private static List<ExistingTimesheet> historyMatches(List<ExistingTimesheet> month,
+    /**
+     * The recent timesheets: those of {@code fetched} that have ended by {@code now}. Running
+     * timesheets and those ending after {@code now} are ignored; the order is kept.
+     */
+    static List<ExistingTimesheet> endedBy(List<ExistingTimesheet> fetched, Instant now) {
+        return fetched.stream()
+                .filter(t -> t.end() != null && !t.end().toInstant().isAfter(now))
+                .toList();
+    }
+
+    /** Recent timesheets whose description, trimmed and case-insensitive, equals the entry's. */
+    private static List<ExistingTimesheet> historyMatches(List<ExistingTimesheet> recent,
             Optional<String> description) {
         if (description.isEmpty()) {
             return List.of();
         }
         String wanted = lower(description.get().trim());
-        return month.stream()
+        return recent.stream()
                 .filter(t -> t.description() != null && lower(t.description().trim()).equals(wanted))
                 .toList();
     }
