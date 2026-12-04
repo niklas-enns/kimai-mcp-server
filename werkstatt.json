@@ -4,7 +4,7 @@
   "acceptanceTests": "src/test/java/de/openvalue/kimai/mcp/acceptance",
   "commands": {
     "verify": "./mvnw -B verify",
-    "run": "./mvnw -B package -DskipTests && java -jar target/quarkus-app/quarkus-run.jar"
+    "run": "./mvnw -B package -DskipTests && java -jar target/quarkus-app/quarkus-run.jar",
     "package": "mvn -q package -DskipTests"
   },
   "artifact": "target/*.jar"
