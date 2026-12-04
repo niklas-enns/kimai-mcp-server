@@ -51,6 +51,15 @@ public class KimaiClient {
             OffsetDateTime end) {
     }
 
+    /**
+     * A timesheet as returned with {@code full=true}: project, customer and activity names instead
+     * of IDs. {@code description} is {@code null} if Kimai has none; {@code end} is {@code null}
+     * for a running entry.
+     */
+    public record DetailedTimesheet(long id, OffsetDateTime begin, OffsetDateTime end, String description,
+            String projectName, String customerName, String activityName) {
+    }
+
     /** A visible Kimai project; {@code customer} is Kimai's {@code parentTitle}. */
     public record Project(long id, String name, String customer) {
     }
@@ -103,20 +112,44 @@ public class KimaiClient {
     public List<ExistingTimesheet> fetchExistingTimesheets(String baseUrl, String apiToken, LocalDateTime begin,
             LocalDateTime end) throws KimaiException {
         List<ExistingTimesheet> timesheets = new ArrayList<>();
+        for (String body : fetchTimesheetPages(baseUrl, apiToken, begin, end, "")) {
+            timesheets.addAll(parse(body));
+        }
+        return timesheets;
+    }
+
+    /**
+     * Fetches all pages of timesheets between {@code begin} and {@code end} with {@code full=true},
+     * so that project (with customer) and activity come as objects with their names (spec 004).
+     */
+    public List<DetailedTimesheet> fetchDetailedTimesheets(String baseUrl, String apiToken, LocalDateTime begin,
+            LocalDateTime end) throws KimaiException {
+        List<DetailedTimesheet> timesheets = new ArrayList<>();
+        for (String body : fetchTimesheetPages(baseUrl, apiToken, begin, end, "&full=true")) {
+            timesheets.addAll(parseDetailed(body));
+        }
+        return timesheets;
+    }
+
+    /** Reads all result pages of {@code GET /api/timesheets} (via {@code X-Total-Pages}) and returns their bodies. */
+    private List<String> fetchTimesheetPages(String baseUrl, String apiToken, LocalDateTime begin,
+            LocalDateTime end, String extraQuery) throws KimaiException {
+        List<String> bodies = new ArrayList<>();
         int page = 1;
         int totalPages;
         do {
             URI uri = URI.create(stripTrailingSlash(baseUrl) + "/api/timesheets"
                     + "?begin=" + QUERY_DATE_TIME.format(begin)
                     + "&end=" + QUERY_DATE_TIME.format(end)
+                    + extraQuery
                     + "&page=" + page);
             HttpResponse<String> response = send(getRequest(uri, apiToken));
             checkStatus(response.statusCode());
-            timesheets.addAll(parse(response.body()));
+            bodies.add(response.body());
             totalPages = response.headers().firstValue("X-Total-Pages").map(KimaiClient::parsePages).orElse(1);
             page++;
         } while (page <= totalPages);
-        return timesheets;
+        return bodies;
     }
 
     /**
@@ -181,6 +214,32 @@ public class KimaiClient {
         } catch (IOException e) {
             throw new IllegalStateException("Kimai returned an unreadable timesheet list", e);
         }
+    }
+
+    private List<DetailedTimesheet> parseDetailed(String body) {
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            List<DetailedTimesheet> result = new ArrayList<>();
+            for (JsonNode node : root) {
+                result.add(new DetailedTimesheet(node.path("id").asLong(),
+                        parseDateTime(node.get("begin").asText()), nullableDateTime(node.get("end")),
+                        nullableText(node.get("description")),
+                        node.path("project").path("name").asText(),
+                        node.path("project").path("customer").path("name").asText(),
+                        node.path("activity").path("name").asText()));
+            }
+            return result;
+        } catch (IOException e) {
+            throw new IllegalStateException("Kimai returned an unreadable timesheet list", e);
+        }
+    }
+
+    private static OffsetDateTime nullableDateTime(JsonNode node) {
+        return node == null || node.isNull() ? null : parseDateTime(node.asText());
+    }
+
+    private static String nullableText(JsonNode node) {
+        return node == null || node.isNull() ? null : node.asText();
     }
 
     static OffsetDateTime parseDateTime(String value) {

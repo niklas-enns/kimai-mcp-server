@@ -21,5 +21,9 @@
   "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec003InvalidDailyTargetTest.java": "8338e614f757db988e4fd767eb513cb595f5ac67851687878c3eb576529f2bc4",
   "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec003MissingConfigurationTest.java": "3a4ecc1733eefcd80e13810fad069d80e0d338646930b5dcff0960031c631d05",
   "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec003PreviousMonthGapsTest.java": "5e561019f8e2fa71e8b9d7183cfd823eec6096061c6b66a6c90c5d27ffcab378",
-  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec003WireMockResource.java": "32f5ad411120c75c71c28aab5026323321047937506b5270dd8583c87b39674f"
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec003WireMockResource.java": "32f5ad411120c75c71c28aab5026323321047937506b5270dd8583c87b39674f",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec004AcceptanceSupport.java": "4a254c6928fcf0568e7a4099fc2e2992ee10c29ee87fdafcf60214c10fc564ae",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec004DayTimesheetsTest.java": "83629ac76d690013eacc1236872efb62d4f847ff9c8c04fb9dd28ea6e19a2805",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec004MissingConfigurationTest.java": "a40b97bcc990d85bb24401472fd38721fb73befdd89a181e39537760c63d42b3",
+  "src/test/java/de/openvalue/kimai/mcp/acceptance/Spec004WireMockResource.java": "50a6ba86027b22cd74e5b2e2e8d1ec3cb7d453cba1129035febb25ff998f9389"
 }
