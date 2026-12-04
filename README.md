@@ -2,7 +2,8 @@
 
 An [MCP](https://modelcontextprotocol.io/) server for the time-tracking software
 [Kimai](https://www.kimai.org/). It lets AI assistants such as Claude find days with
-missing working time and record timesheet entries for you.
+missing working time, review what you booked on a day, and record timesheet entries for
+you.
 
 The server speaks MCP over stdio: your MCP client starts it as a local process.
 
@@ -14,6 +15,7 @@ The server speaks MCP over stdio: your MCP client starts it as a local process.
 |---------------------------------|----------------------------------------------------------------------------------------------------------------|
 | `summarize_current_month_gaps`  | Lists every workday from the 1st of the current month up to yesterday on which less than the daily target was tracked. |
 | `summarize_previous_month_gaps` | The same for the whole previous month.                                                                         |
+| `get_day_timesheets`            | Lists your timesheets of one day (default: today) with times, hours, project, activity and description. Entries crossing midnight count only with their hours on that day. |
 | `create_timesheet_entry`        | Creates a finished timesheet entry. Infers project and activity where possible and asks only for the rest.     |
 | `ping`                          | Checks that the server is running.                                                                             |
 
